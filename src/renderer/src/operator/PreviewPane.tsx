@@ -1,37 +1,50 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PrompterState, ScrollReport } from '@shared/types'
 import { breakLines } from '../lib/measure'
-
-// Масштаб шрифта в превью относительно окна суфлера
-const PREVIEW_SCALE = 0.42
-const BUFFER = 3
-const clamp = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v))
+import {
+  activeLineIndex,
+  clamp,
+  computeMaxScroll,
+  highlightBackground,
+  PREVIEW_SCALE_FALLBACK,
+  textWidthForWindow,
+  visibleLineRange
+} from '../lib/geometry'
 
 // Живое зеркало окна суфлера: та же геометрия (перенос строк, линия чтения,
-// поля), позиция синхронизирована с отчётами суфлера. Колесо мыши и
-// перетаскивание по превью перематывают суфлер (onSeek — в px суфлера).
+// поля). Позиция хранится в пикселях ПРЕВЬЮ (локально, работает и без
+// открытого суфлера) и конвертируется в px суфлера при перемотке.
 export function PreviewPane({
   state,
   scroll,
-  onSeek
+  onSeek,
+  onLocalMaxScroll
 }: {
   state: PrompterState
   scroll: ScrollReport
   onSeek: (scrollPx: number) => void
+  // Максимум скролла в px СУФЛЕРА, оценённый локально (нужен оператору,
+  // пока суфлер закрыт и отчётов нет)
+  onLocalMaxScroll: (maxScrollPrompterPx: number) => void
 }) {
   const boxRef = useRef<HTMLDivElement>(null)
-  const screenRef = useRef<HTMLDivElement>(null)
   const [box, setBox] = useState({ w: 0, h: 0 })
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<{ y: number; pos: number } | null>(null)
   const seekRef = useRef(onSeek)
   seekRef.current = onSeek
-  // Актуальные значения для обработчиков колеса/перетаскивания (без re-subscribe)
-  const ratioRef = useRef(0)
+  const onLocalMaxScrollRef = useRef(onLocalMaxScroll)
+  onLocalMaxScrollRef.current = onLocalMaxScroll
+
+  // Локальная позиция в px превью — источник истины для отображения.
+  // Синхронизируется из отчётов суфлера (когда открыт) или из state.scrollPx.
+  const [posPx, setPosPx] = useState(0)
+  const [prompterW, setPrompterW] = useState<number | null>(null)
+
   const posRef = useRef(0)
-  posRef.current = scroll.scrollPx
-  const maxScrollRef = useRef(0)
-  maxScrollRef.current = scroll.maxScroll
+  posRef.current = posPx
+  const maxRef = useRef(0)
+  const ratioRef = useRef(0)
 
   useEffect(() => {
     const el = boxRef.current
@@ -46,9 +59,13 @@ export function PreviewPane({
     return () => ro.disconnect()
   }, [])
 
+  // Ширина окна суфлера приходит с отчётами — пересчёт переносов в реальном
+  // масштабе. Пока суфлер закрыт — оценка через константный масштаб.
+  useEffect(() => {
+    if (scroll.viewportW > 0) setPrompterW(scroll.viewportW)
+  }, [scroll.viewportW])
+
   const { settings, text } = state
-  const fontSize = settings.fontSize * PREVIEW_SCALE
-  const lineH = fontSize * settings.lineHeight
 
   // Экран превью: 16:9 внутри доступного пространства
   let sw = box.w
@@ -58,47 +75,78 @@ export function PreviewPane({
     sw = (box.h * 16) / 9
   }
 
+  const winW = prompterW ?? sw / PREVIEW_SCALE_FALLBACK
+  // Масштаб превью относительно окна суфлера (точный, когда суфлер открыт)
+  const scale = prompterW ? sw / prompterW : PREVIEW_SCALE_FALLBACK
+
+  // Переносы строк считаем в РЕАЛЬНОМ масштабе суфлера (тот же fontSize и
+  // textWidth) — разбивка совпадает с окном суфлера до пикселя.
   const lines = useMemo(
-    () => breakLines(text, fontSize, settings.fontFamily, sw * 0.94),
-    [text, fontSize, settings.fontFamily, sw]
+    () => breakLines(text, settings.fontSize, settings.fontFamily, textWidthForWindow(winW)),
+    [text, settings.fontSize, settings.fontFamily, winW]
   )
 
+  const lineH = settings.fontSize * settings.lineHeight * scale
   const totalH = lines.length * lineH
   const topGap = (sh * settings.topMargin) / 100
   const bottomStart = sh - (sh * settings.bottomMargin) / 100
   const readingY = (sh * settings.readingLinePos) / 100
-  const maxScroll = Math.max(0, totalH + bottomStart - topGap - lineH)
+  const maxScrollPreview = computeMaxScroll(totalH, bottomStart, topGap, lineH)
 
-  // Позиция суфлера (в его пикселях) → пиксели превью
-  const ratio = scroll.maxScroll > 0 ? maxScroll / scroll.maxScroll : 0
+  // px превью на 1 px суфлера: точное отношение при открытом суфлере,
+  // константный масштаб — когда закрыт
+  const ratio = scroll.maxScroll > 0 ? maxScrollPreview / scroll.maxScroll : scale
   ratioRef.current = ratio
-  const pos = clamp(scroll.scrollPx * ratio, 0, maxScroll)
+  maxRef.current = maxScrollPreview
+
+  // Сообщаем оператору локальный максимум в px суфлера (для слайдера/прогресса)
+  useEffect(() => {
+    onLocalMaxScrollRef.current(scale > 0 ? maxScrollPreview / scale : 0)
+  }, [maxScrollPreview, scale])
+
+  // Синхронизация позиции: суфлер открыт → его отчёты (точное положение),
+  // закрыт → state.scrollPx (наши же seek/стоп), переведённый через scale
+  useEffect(() => {
+    if (scroll.maxScroll > 0) {
+      setPosPx(clamp(scroll.scrollPx * ratio, 0, maxScrollPreview))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scroll.scrollPx, scroll.maxScroll, maxScrollPreview])
+
+  useEffect(() => {
+    if (scroll.maxScroll <= 0) {
+      setPosPx(clamp(state.scrollPx * scale, 0, maxScrollPreview))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.scrollPx, scroll.maxScroll, scale, maxScrollPreview])
+
+  const pos = clamp(posPx, 0, maxScrollPreview)
 
   // Активная строка и видимый диапазон — та же формула, что в суфлере
-  const idx = clamp(Math.floor((readingY - (bottomStart - pos)) / lineH), 0, Math.max(0, lines.length - 1))
-  const linesAbove = Math.ceil((bottomStart - readingY) / lineH)
-  const linesBelow = Math.ceil((readingY - topGap) / lineH)
-  const first = clamp(idx - linesAbove - BUFFER, 0, Math.max(0, lines.length - 1))
-  const last = clamp(idx + linesBelow + BUFFER, 0, Math.max(0, lines.length - 1))
+  const idx = activeLineIndex(readingY, bottomStart, pos, lineH, lines.length)
+  const range = visibleLineRange(idx, readingY, bottomStart, topGap, lineH, lines.length)
 
-  // Колесо мыши: прокрутка перематывает суфлер (native-слушатель, чтобы
-  // срабатывал preventDefault — страница не скроллится)
+  // Колесо мыши: прокрутка перематывает суфлер (native-слушатель на контейнере,
+  // чтобы срабатывал preventDefault — страница не скроллится; boxRef существует
+  // всегда, в отличие от экрана, который появляется после первого замера)
   useEffect(() => {
-    const el = screenRef.current
+    const el = boxRef.current
     if (!el) return
     const onWheel = (e: WheelEvent): void => {
       e.preventDefault()
       const r = ratioRef.current
-      if (r <= 0) return
-      const next = clamp((posRef.current / r) + e.deltaY / r, 0, maxScrollRef.current)
-      seekRef.current(Math.round(next))
+      if (r <= 0 || maxRef.current <= 0) return
+      const next = clamp(posRef.current + e.deltaY, 0, maxRef.current)
+      if (next === posRef.current) return
+      setPosPx(next)
+      seekRef.current(Math.round(next / r))
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
 
   const onPointerDown = (e: React.PointerEvent): void => {
-    dragRef.current = { y: e.clientY, pos: scroll.scrollPx }
+    dragRef.current = { y: e.clientY, pos: posRef.current }
     setDragging(true)
     ;(e.target as HTMLElement).setPointerCapture?.(e.pointerId)
   }
@@ -106,9 +154,10 @@ export function PreviewPane({
     const d = dragRef.current
     if (!d) return
     const r = ratioRef.current
-    if (r <= 0) return
-    const next = clamp(d.pos - (e.clientY - d.y) / r, 0, maxScrollRef.current)
-    seekRef.current(Math.round(next))
+    if (r <= 0 || maxRef.current <= 0) return
+    const next = clamp(d.pos - (e.clientY - d.y), 0, maxRef.current)
+    setPosPx(next)
+    seekRef.current(Math.round(next / r))
   }
   const endDrag = (): void => {
     dragRef.current = null
@@ -117,13 +166,14 @@ export function PreviewPane({
 
   if (box.w === 0) return <div ref={boxRef} className="preview" />
 
+  const highlightBg = settings.highlightLine ? highlightBackground(settings.backgroundColor) : undefined
+
   return (
     <div ref={boxRef} className="preview">
       {text.trim() === '' ? (
         <div className="preview-empty">Примените текст — здесь появится превью суфлера</div>
       ) : (
         <div
-          ref={screenRef}
           className={dragging ? 'preview-screen dragging' : 'preview-screen'}
           style={{ width: sw, height: sh, background: settings.backgroundColor }}
           onPointerDown={onPointerDown}
@@ -145,8 +195,8 @@ export function PreviewPane({
               color: settings.textColor
             }}
           >
-            {Array.from({ length: last - first + 1 }, (_, o) => {
-              const i = first + o
+            {Array.from({ length: range.last - range.first + 1 }, (_, o) => {
+              const i = range.first + o
               const lineText = lines[i]
               const isEmpty = lineText.length === 0
               return (
@@ -156,9 +206,10 @@ export function PreviewPane({
                   style={{
                     top: i * lineH,
                     height: lineH,
-                    fontSize,
+                    fontSize: settings.fontSize * scale,
                     lineHeight: `${settings.lineHeight}`,
-                    fontFamily: settings.fontFamily
+                    fontFamily: settings.fontFamily,
+                    backgroundColor: i === idx ? highlightBg : undefined
                   }}
                   data-empty={isEmpty}
                 >

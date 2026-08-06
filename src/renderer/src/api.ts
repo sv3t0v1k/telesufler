@@ -1,4 +1,4 @@
-import type { PrompterState, DisplayInfo, ScrollReport } from '@shared/types'
+import type { PrompterState, DisplayInfo, ScrollReport, ImportResult } from '@shared/types'
 
 declare global {
   interface Window {
@@ -79,7 +79,7 @@ function buildFallback() {
       ]),
     openPrompter: (): void => undefined,
     closePrompter: (): void => undefined,
-    importText: (): Promise<string | null> => Promise.resolve(null),
+    importText: (): Promise<ImportResult> => Promise.resolve({ ok: false, error: 'Импорт доступен только в приложении' }),
     reportScroll: (r: ScrollReport): void => scrollListeners.forEach((cb) => cb(r)),
     getWindowKind: (): Promise<string> => Promise.resolve('operator')
   }

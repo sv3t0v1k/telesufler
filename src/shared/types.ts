@@ -54,10 +54,19 @@ export interface DisplayInfo {
   scaleFactor: number
 }
 
+// Лимиты, общие для main (валидация/импорт) и рендера (подсказки)
+export const MAX_TEXT_LENGTH = 200_000
+export const MAX_IMPORT_BYTES = 25 * 1024 * 1024
+
 export interface ScrollReport {
   scrollPx: number
   maxScroll: number
+  // Ширина вьюпорта окна суфлера — нужна превью, чтобы считать переносы
+  // строк в реальном масштабе (без расхождения из-за масштабирования шрифта)
+  viewportW: number
 }
+
+export type ImportResult = { ok: true; text: string } | { ok: false; error: string }
 
 export interface PrompterApi {
   getState: () => Promise<PrompterState>
@@ -66,7 +75,7 @@ export interface PrompterApi {
   listDisplays: () => Promise<DisplayInfo[]>
   openPrompter: (displayId: number) => void
   closePrompter: () => void
-  importText: () => Promise<string | null>
+  importText: () => Promise<ImportResult>
   // Отчёт позиции из окна суфлера (scale 1x supervisor и 1x prompter)
   reportScroll: (report: ScrollReport) => void
   getWindowKind: () => string

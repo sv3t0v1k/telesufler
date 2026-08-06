@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { PrompterState, DisplayInfo, ScrollReport } from '../shared/types'
+import type { PrompterState, DisplayInfo, ScrollReport, ImportResult } from '../shared/types'
 
 const api = {
   getState: (): Promise<PrompterState> => ipcRenderer.invoke('state:get'),
@@ -34,7 +34,7 @@ const api = {
   closePrompter: (): void => {
     ipcRenderer.send('prompter:close')
   },
-  importText: (): Promise<string | null> => ipcRenderer.invoke('import:txt'),
+  importText: (): Promise<ImportResult> => ipcRenderer.invoke('import:txt'),
   reportScroll: (report: ScrollReport): void => {
     ipcRenderer.send('prompter:scroll', report)
   },

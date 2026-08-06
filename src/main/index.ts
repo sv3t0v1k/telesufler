@@ -2,41 +2,97 @@ import { app, BrowserWindow, ipcMain, screen, dialog } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import mammoth from 'mammoth'
-import { DEFAULT_SETTINGS, type PrompterState, type DisplayInfo, type ScrollReport } from '../shared/types'
+import {
+  DEFAULT_SETTINGS,
+  MAX_IMPORT_BYTES,
+  MAX_TEXT_LENGTH,
+  type ImportResult,
+  type PrompterState,
+  type DisplayInfo,
+  type ScrollReport
+} from '../shared/types'
 
 // ---------------------------------------------------------------------------
 // Персистентное хранилище: JSON-файл в userData
 // ---------------------------------------------------------------------------
 const STORE_PATH = path.join(app.getPath('userData'), 'prompter-state.json')
+const STORE_TMP = `${STORE_PATH}.tmp`
+const STORE_BAK = `${STORE_PATH}.bak`
 
-function loadState(): PrompterState {
-  const fallback: PrompterState = {
-    text: '',
-    settings: { ...DEFAULT_SETTINGS },
-    playing: false,
-    scrollPx: 0,
-    maxScroll: 0,
-    prompterOpen: false
-  }
+const FALLBACK_STATE: PrompterState = {
+  text: '',
+  settings: { ...DEFAULT_SETTINGS },
+  playing: false,
+  scrollPx: 0,
+  maxScroll: 0,
+  prompterOpen: false
+}
+
+function parseStateFile(filePath: string): PrompterState | null {
   try {
-    if (fs.existsSync(STORE_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8'))
-      return {
-        ...fallback,
-        ...parsed,
-        settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) }
-      }
+    if (!fs.existsSync(filePath)) return null
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    return {
+      ...FALLBACK_STATE,
+      ...parsed,
+      settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) }
     }
   } catch (err) {
     console.error('Не удалось прочитать состояние:', err)
+    return null
   }
-  return fallback
 }
 
+function loadState(): PrompterState {
+  return (
+    parseStateFile(STORE_PATH) ??
+    parseStateFile(STORE_BAK) ?? // при повреждении основного файла — из резервной копии
+    { ...FALLBACK_STATE }
+  )
+}
+
+// Атомарная запись: сначала во временный файл, затем rename (перезапись
+// атомарна на той же файловой системе) — состояние не потеряется при сбое.
+function writeStateAtomically(filePath: string, data: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  fs.writeFileSync(STORE_TMP, data, 'utf8')
+  fs.renameSync(STORE_TMP, filePath)
+}
+
+// Persist с дебаунсом: настройки меняются часто (слайдеры), писать на каждый
+// тик дорого. Пишем не чаще раза в 300 мс + при выходе из приложения.
+let persistTimer: ReturnType<typeof setTimeout> | null = null
+let dirty = false
+
 function persist(state: PrompterState): void {
+  dirty = true
+  if (persistTimer) return
+  persistTimer = setTimeout(() => {
+    persistTimer = null
+    if (!dirty) return
+    dirty = false
+    try {
+      const data = JSON.stringify(state, null, 2)
+      if (fs.existsSync(STORE_PATH)) {
+        fs.copyFileSync(STORE_PATH, STORE_BAK)
+      }
+      writeStateAtomically(STORE_PATH, data)
+    } catch (err) {
+      console.error('Не удалось сохранить состояние:', err)
+    }
+  }, 300)
+}
+
+function flushPersist(): void {
+  if (persistTimer) {
+    clearTimeout(persistTimer)
+    persistTimer = null
+  }
+  if (!dirty) return
+  dirty = false
   try {
-    fs.mkdirSync(path.dirname(STORE_PATH), { recursive: true })
-    fs.writeFileSync(STORE_PATH, JSON.stringify(state, null, 2), 'utf8')
+    writeStateAtomically(STORE_PATH, JSON.stringify(state, null, 2))
   } catch (err) {
     console.error('Не удалось сохранить состояние:', err)
   }
@@ -52,9 +108,10 @@ let prompterWindow: BrowserWindow | null = null
 let selectedDisplayId: number | null = null
 
 function broadcast(): void {
+  const snapshot = { ...state }
   for (const win of [operatorWindow, prompterWindow]) {
     if (win && !win.isDestroyed()) {
-      win.webContents.send('state', state)
+      win.webContents.send('state', snapshot)
     }
   }
 }
@@ -71,8 +128,70 @@ function updateState(patch: Partial<PrompterState>): void {
 }
 
 // ---------------------------------------------------------------------------
+// Валидация входящих патчей из рендера: белый список полей, типы и диапазоны.
+// Защита от поломки состояния, некорректных значений и прототип-поллюции.
+// ---------------------------------------------------------------------------
+const SETTINGS_RANGES: Record<string, [number, number]> = {
+  wpm: [20, 400],
+  fontSize: [18, 140],
+  lineHeight: [1.1, 2.2],
+  readingLinePos: [20, 90],
+  topMargin: [0, 40],
+  bottomMargin: [0, 60]
+}
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
+
+function sanitizeSettings(settings: unknown, base: PrompterState['settings']): PrompterState['settings'] {
+  const out: Record<string, unknown> = { ...base }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return out as unknown as PrompterState["settings"]
+  const s = settings as Record<string, unknown>
+  for (const [key, [min, max]] of Object.entries(SETTINGS_RANGES)) {
+    if (typeof s[key] === 'number' && Number.isFinite(s[key])) {
+      out[key] = Math.min(max, Math.max(min, s[key] as number))
+    }
+  }
+  for (const key of ['mirror', 'highlightLine', 'showReadingLine']) {
+    if (typeof s[key] === 'boolean') out[key] = s[key]
+  }
+  if (typeof s.textColor === 'string' && HEX_COLOR_RE.test(s.textColor)) out.textColor = s.textColor
+  if (typeof s.backgroundColor === 'string' && HEX_COLOR_RE.test(s.backgroundColor)) out.backgroundColor = s.backgroundColor
+  if (typeof s.fontFamily === 'string' && s.fontFamily.length > 0 && s.fontFamily.length <= 200) {
+    out.fontFamily = s.fontFamily
+  }
+  return out as unknown as PrompterState["settings"]
+}
+
+function sanitizePatch(patch: unknown): Partial<PrompterState> {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return {}
+  const p = patch as Record<string, unknown>
+  const out: Partial<PrompterState> = {}
+  if (typeof p.text === 'string') {
+    out.text = p.text.slice(0, MAX_TEXT_LENGTH)
+  }
+  if (typeof p.playing === 'boolean') out.playing = p.playing
+  if (typeof p.scrollPx === 'number' && Number.isFinite(p.scrollPx)) {
+    out.scrollPx = Math.max(0, Math.round(p.scrollPx))
+  }
+  if (typeof p.maxScroll === 'number' && Number.isFinite(p.maxScroll)) {
+    out.maxScroll = Math.max(0, Math.round(p.maxScroll))
+  }
+  if (p.settings !== undefined) {
+    out.settings = sanitizeSettings(p.settings, state.settings)
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
 // Окна
 // ---------------------------------------------------------------------------
+function hardenWindow(win: BrowserWindow): void {
+  // Запрещаем уводить окно на посторонние URL и всплывающие окна
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (event) => {
+    if (!event.url.startsWith('file://')) event.preventDefault()
+  })
+}
+
 function loadRenderer(win: BrowserWindow, page: string): void {
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (devUrl) {
@@ -93,9 +212,10 @@ function createOperatorWindow(): void {
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
-      sandbox: false
+      sandbox: true
     }
   })
+  hardenWindow(operatorWindow)
   loadRenderer(operatorWindow, 'operator')
 
   operatorWindow.on('closed', () => {
@@ -130,12 +250,13 @@ function createPrompterWindow(displayId: number | null): void {
     title: 'Телесуфлер',
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
-      sandbox: false
+      sandbox: true
     }
   })
   prompterWindow = win
   win.setAlwaysOnTop(true, 'screen-saver')
   win.setMenu(null)
+  hardenWindow(win)
   loadRenderer(win, 'prompter')
 
   win.on('closed', () => {
@@ -172,14 +293,15 @@ function listDisplays(): DisplayInfo[] {
 
 async function extractDocument(filePath: string): Promise<string> {
   const ext = path.extname(filePath).toLowerCase()
-  const buffer = fs.readFileSync(filePath)
 
   switch (ext) {
     case '.docx': {
+      const buffer = fs.readFileSync(filePath)
       const result = await mammoth.extractRawText({ buffer })
       return result.value ?? ''
     }
     case '.pdf': {
+      const buffer = fs.readFileSync(filePath)
       const { PDFParse } = await import('pdf-parse')
       const parser = new PDFParse({ data: buffer })
       try {
@@ -189,16 +311,20 @@ async function extractDocument(filePath: string): Promise<string> {
         await parser.destroy()
       }
     }
-    case '.rtf':
-      return rtfToText(buffer.toString('utf8'))
-    default:
+    case '.rtf': {
+      const buffer = fs.readFileSync(filePath, 'utf8')
+      return rtfToText(buffer)
+    }
+    default: {
       // TXT/MD/SRT: читаем как UTF-8, при искажении пробуем Windows-1251/CP866
+      const buffer = fs.readFileSync(filePath)
       let text = buffer.toString('utf8')
       if (text.includes('\uFFFD')) {
         const win1251 = decodeWindows1251(buffer)
         text = win1251.includes('\uFFFD') ? text : win1251
       }
       return text
+    }
   }
 }
 
@@ -227,6 +353,8 @@ function decodeWindows1251(buf: Buffer): string {
   return win1251Decoder.decode(buf)
 }
 
+const IMPORTABLE_EXTENSIONS = new Set(['.docx', '.pdf', '.rtf', '.txt', '.md', '.markdown', '.srt', '.vtt', '.sub'])
+
 function registerIpc(): void {
   ipcMain.handle('state:get', () => state)
   ipcMain.handle('displays:list', () => listDisplays())
@@ -234,37 +362,62 @@ function registerIpc(): void {
     const win = BrowserWindow.fromWebContents(event.sender)
     return win === prompterWindow ? 'prompter' : 'operator'
   })
-  ipcMain.handle('import:txt', async () => {
-    const result = await dialog.showOpenDialog(operatorWindow!, {
+  ipcMain.handle('import:txt', async (): Promise<ImportResult> => {
+    const owner = operatorWindow
+    if (!owner) return { ok: false, error: 'Окно оператора не готово' }
+    const result = await dialog.showOpenDialog(owner, {
       title: 'Импорт сценария',
       properties: ['openFile'],
       filters: [
-        { name: 'Документы', extensions: ['docx', 'pdf', 'rtf', 'txt', 'md', 'srt'] },
+        { name: 'Документы', extensions: ['docx', 'pdf', 'rtf', 'txt', 'md', 'srt', 'vtt', 'sub'] },
         { name: 'Word', extensions: ['docx'] },
         { name: 'PDF', extensions: ['pdf'] },
         { name: 'Текстовые файлы', extensions: ['txt', 'md', 'markdown'] },
-        { name: 'Субтитры', extensions: ['srt', 'vtt', 'sub'] },
-        { name: 'Все файлы', extensions: ['*'] }
+        { name: 'Субтитры', extensions: ['srt', 'vtt', 'sub'] }
       ]
     })
-    if (result.canceled || result.filePaths.length === 0) return null
+    if (result.canceled || result.filePaths.length === 0) return { ok: false, error: 'Отменено' }
+
+    const filePath = result.filePaths[0]
+
+    // Лимит размера — защита от гигантских файлов (в т.ч. zip-бомб в DOCX)
     try {
-      return await extractDocument(result.filePaths[0])
+      const info = fs.statSync(filePath)
+      if (!info.isFile()) return { ok: false, error: 'Выбран не файл' }
+      if (info.size > MAX_IMPORT_BYTES) {
+        return { ok: false, error: `Файл слишком большой (${(info.size / 1024 / 1024).toFixed(1)} МБ, лимит 25 МБ)` }
+      }
+      const ext = path.extname(filePath).toLowerCase()
+      if (!IMPORTABLE_EXTENSIONS.has(ext)) {
+        return { ok: false, error: 'Неподдерживаемый формат файла' }
+      }
+    } catch {
+      return { ok: false, error: 'Не удалось прочитать файл' }
+    }
+
+    try {
+      const raw = await extractDocument(filePath)
+      const text = raw.slice(0, MAX_TEXT_LENGTH)
+      if (text.trim().length === 0) return { ok: false, error: 'В файле нет текста' }
+      return { ok: true, text }
     } catch (err) {
       console.error('Ошибка чтения документа:', err)
-      return null
+      return { ok: false, error: 'Не удалось разобрать файл' }
     }
   })
 
-  ipcMain.on('state:patch', (_event, patch: Partial<PrompterState>) => {
-    updateState(patch)
+  ipcMain.on('state:patch', (_event, patch) => {
+    updateState(sanitizePatch(patch))
   })
 
   ipcMain.on('prompter:open', (_event, displayId: number | null) => {
     const existing = prompterWindow && !prompterWindow.isDestroyed() ? prompterWindow : null
     if (existing) {
       if (displayId === null || displayId === selectedDisplayId) return
-      existing.once('closed', () => createPrompterWindow(displayId))
+      existing.once('closed', () => {
+        // Повторная проверка: окно могло быть пересоздано другим вызовом
+        if (!prompterWindow || prompterWindow.isDestroyed()) createPrompterWindow(displayId)
+      })
       existing.close()
       return
     }
@@ -278,38 +431,61 @@ function registerIpc(): void {
   ipcMain.on('prompter:scroll', (_event, report: ScrollReport) => {
     // Отчёт идёт только в операторское окно (прогресс-бар), НЕ в общее состояние:
     // иначе эхо-цикл дёргал бы позицию при каждом тике движка.
-    operatorWindow?.webContents.send('scroll-report', report)
+    if (report && typeof report === 'object') {
+      operatorWindow?.webContents.send('scroll-report', {
+        scrollPx: Number.isFinite(report.scrollPx) ? report.scrollPx : 0,
+        maxScroll: Number.isFinite(report.maxScroll) ? report.maxScroll : 0,
+        viewportW: Number.isFinite(report.viewportW) ? report.viewportW : 0
+      })
+    }
   })
 }
 
 // ---------------------------------------------------------------------------
 // Жизненный цикл приложения
 // ---------------------------------------------------------------------------
-app.whenReady().then(() => {
-  // Окно суфлера не восстанавливается после перезапуска: сбрасываем «призрак»
-  state = { ...state, prompterOpen: false }
-  persist(state)
-
-  registerIpc()
-  createOperatorWindow()
-
-  screen.on('display-added', () => {
-    broadcast()
-    operatorWindow?.webContents.send('displays:changed')
-  })
-  screen.on('display-removed', () => {
-    if (prompterWindow && !prompterWindow.isDestroyed()) {
-      const still = screen.getAllDisplays().some((d) => d.id === selectedDisplayId)
-      if (!still) prompterWindow.close()
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (operatorWindow) {
+      if (operatorWindow.isMinimized()) operatorWindow.restore()
+      operatorWindow.focus()
     }
-    broadcast()
-    operatorWindow?.webContents.send('displays:changed')
   })
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createOperatorWindow()
+  app.whenReady().then(() => {
+    // Окно суфлера и воспроизведение не восстанавливаются после перезапуска:
+    // сбрасываем «призрак» окна и автозапуск прокрутки.
+    state = { ...state, prompterOpen: false, playing: false }
+    persist(state)
+
+    registerIpc()
+    createOperatorWindow()
+
+    screen.on('display-added', () => {
+      broadcast()
+      operatorWindow?.webContents.send('displays:changed')
+    })
+    screen.on('display-removed', () => {
+      if (prompterWindow && !prompterWindow.isDestroyed()) {
+        const still = screen.getAllDisplays().some((d) => d.id === selectedDisplayId)
+        if (!still) prompterWindow.close()
+      }
+      broadcast()
+      operatorWindow?.webContents.send('displays:changed')
+    })
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createOperatorWindow()
+    })
   })
-})
+
+  app.on('before-quit', () => {
+    flushPersist()
+  })
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin' || !operatorWindow) {

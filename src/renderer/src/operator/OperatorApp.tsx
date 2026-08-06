@@ -19,6 +19,8 @@ const THEME_OPTIONS = [
   { label: 'Светло-серый на чёрном', value: { text: '#cbd5e1', bg: '#000000' } }
 ]
 
+const DRAFT_KEY = 'telesufler:draft'
+
 export function OperatorApp(): React.JSX.Element {
   const api = getApi()
   const [state, setState] = useState<PrompterState>({
@@ -32,14 +34,24 @@ export function OperatorApp(): React.JSX.Element {
   const [draft, setDraft] = useState('')
   const [displays, setDisplays] = useState<DisplayInfo[]>([])
   const [selectedDisplay, setSelectedDisplay] = useState<number | null>(null)
-  const [scroll, setScroll] = useState<ScrollReport>({ scrollPx: 0, maxScroll: 0 })
+  const [scroll, setScroll] = useState<ScrollReport>({ scrollPx: 0, maxScroll: 0, viewportW: 0 })
+  // Локальная оценка maxScroll в px суфлера (пока суфлер закрыт и отчётов нет)
+  const [localMax, setLocalMax] = useState(0)
   const [importing, setImporting] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  const showToast = useCallback((message: string): void => {
+    setToast(message)
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = setTimeout(() => setToast(null), 3500)
+  }, [])
 
   useEffect(() => {
     api.getState().then((s) => {
       setState(s)
-      setDraft(s.text)
+      setDraft(localStorage.getItem(DRAFT_KEY) ?? s.text)
     })
     const off = api.onState((s) => {
       setState(s)
@@ -60,8 +72,21 @@ export function OperatorApp(): React.JSX.Element {
       off()
       offScroll()
       offDisplays()
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
     }
   }, [])
+
+  // Автосохранение черновика сценария (переживает перезапуск приложения)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        localStorage.setItem(DRAFT_KEY, draft)
+      } catch {
+        // переполнение localStorage — не критично
+      }
+    }, 300)
+    return () => clearTimeout(t)
+  }, [draft])
 
   const patch = useCallback((p: Partial<PrompterState>) => {
     setState((prev) => ({ ...prev, ...p }))
@@ -78,13 +103,19 @@ export function OperatorApp(): React.JSX.Element {
 
   // ------------------------------------------------------------------
   const textIsChanged = draft !== state.text
-  const progress = scroll.maxScroll > 0 ? scroll.scrollPx / scroll.maxScroll : 0
+  // Действующий максимум скролла: отчёты суфлера, либо локальная оценка
+  const effectiveMax = scroll.maxScroll > 0 ? scroll.maxScroll : localMax
+  // Позиция для слайдера/прогресса: отчёты суфлера (открыт), либо
+  // state.scrollPx (закрыт — отчётов нет, двигаем сами)
+  const displayPx = scroll.maxScroll > 0 ? scroll.scrollPx : state.scrollPx
+  const progress = effectiveMax > 0 ? Math.min(1, Math.max(0, displayPx / effectiveMax)) : 0
   const words = draft.trim() ? draft.trim().split(/\s+/).length : 0
   const estMinutes = state.settings.wpm > 0 ? words / state.settings.wpm : 0
 
-  const applyText = (): void => {
+  const applyText = useCallback((): void => {
+    if (draft === state.text) return
     patch({ text: draft })
-  }
+  }, [draft, state.text, patch])
 
   const togglePlay = (): void => {
     patch({ playing: !state.playing })
@@ -94,11 +125,26 @@ export function OperatorApp(): React.JSX.Element {
     patch({ playing: false, scrollPx: 0 })
   }
 
+  const toStart = (): void => {
+    patch({ playing: false, scrollPx: 0 })
+  }
+
+  const toEnd = (): void => {
+    patch({ playing: false, scrollPx: effectiveMax })
+  }
+
   const handleImport = async (): Promise<void> => {
     setImporting(true)
     try {
-      const text = await api.importText()
-      if (text !== null) setDraft(text)
+      const res = await api.importText()
+      if (res.ok) {
+        setDraft(res.text)
+        showToast(`Импортировано: ${res.text.length.toLocaleString('ru')} символов`)
+      } else if (res.error) {
+        showToast(`Импорт не удался: ${res.error}`)
+      }
+    } catch {
+      showToast('Не удалось прочитать файл')
     } finally {
       setImporting(false)
     }
@@ -114,37 +160,59 @@ export function OperatorApp(): React.JSX.Element {
   // Перемотка суфлера (из превью или слайдера): останавливаем воспроизведение
   const seekTo = useCallback(
     (px: number) => {
-      const limit = Math.max(0, scroll.maxScroll)
+      const limit = Math.max(0, effectiveMax)
       patch({ scrollPx: Math.min(Math.max(0, px), limit), playing: false })
     },
-    [patch, scroll.maxScroll]
+    [patch, effectiveMax]
   )
 
-  // Шорткаты оператора: Space, стрелки, Cmd+Enter
+  // Шорткаты оператора: Space, стрелки, Cmd+Enter, Home/End.
+  // Используем ref, чтобы обработчик регистрировался один раз.
+  const keysRef = useRef({ patch, patchSettings, applyText, togglePlay })
+  keysRef.current = { patch, patchSettings, applyText, togglePlay }
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       const tag = (document.activeElement?.tagName ?? '').toLowerCase()
       const inField = tag === 'textarea' || tag === 'input' || tag === 'select'
-      if (e.code === 'Space' && !inField) {
+      const mod = e.metaKey || e.ctrlKey
+
+      if (e.code === 'Enter' && mod) {
+        // Cmd/Ctrl+Enter — применить сценарий из любого места
         e.preventDefault()
-        togglePlay()
-      } else if (e.code === 'ArrowUp' && !inField) {
+        keysRef.current.applyText()
+        textareaRef.current?.blur()
+        return
+      }
+      if (inField) return
+
+      if (e.code === 'Space') {
         e.preventDefault()
-        patchSettings({ wpm: Math.min(400, state.settings.wpm + 5) })
-      } else if (e.code === 'ArrowDown' && !inField) {
+        keysRef.current.togglePlay()
+      } else if (e.code === 'ArrowUp') {
         e.preventDefault()
-        patchSettings({ wpm: Math.max(20, state.settings.wpm - 5) })
-      } else if (e.code === 'KeyC' && (e.metaKey || e.ctrlKey) && !inField) {
+        keysRef.current.patchSettings({ wpm: Math.min(400, state.settings.wpm + 5) })
+      } else if (e.code === 'ArrowDown') {
         e.preventDefault()
-        applyText()
-      } else if (e.code === 'KeyI' && (e.metaKey || e.ctrlKey) && !inField) {
+        keysRef.current.patchSettings({ wpm: Math.max(20, state.settings.wpm - 5) })
+      } else if (e.code === 'Home') {
         e.preventDefault()
-        handleImport()
+        keysRef.current.patch({ playing: false, scrollPx: 0 })
+      } else if (e.code === 'End') {
+        e.preventDefault()
+        keysRef.current.patch({ playing: false, scrollPx: effectiveMax })
+      } else if (e.code === 'KeyC' && mod) {
+        e.preventDefault()
+        keysRef.current.applyText()
+      } else if (e.code === 'KeyI' && mod) {
+        e.preventDefault()
+        void handleImport()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.settings.wpm, effectiveMax])
 
   return (
     <div className="operator">
@@ -187,11 +255,19 @@ export function OperatorApp(): React.JSX.Element {
             <h2>Транспорт</h2>
           </div>
           <div className="transport">
-            <button className="btn big" onClick={togglePlay} title="Пробел">
+            <button className="btn big play" onClick={togglePlay} title="Пробел">
               {state.playing ? '⏸ Пауза' : '▶ Пуск'}
             </button>
-            <button className="btn big ghost" onClick={stop} title="Начало">
+            <button className="btn big ghost" onClick={stop} title="Стоп и в начало">
               ⏮ Стоп
+            </button>
+          </div>
+          <div className="transport">
+            <button className="btn ghost" onClick={toStart} disabled={displayPx <= 0} title="Home">
+              ⏪ В начало
+            </button>
+            <button className="btn ghost" onClick={toEnd} disabled={effectiveMax <= 0} title="End">
+              В конец ⏩
             </button>
           </div>
 
@@ -200,16 +276,16 @@ export function OperatorApp(): React.JSX.Element {
               <div className="progress-fill" style={{ width: `${progress * 100}%` }} />
             </div>
             <span className="progress-label">
-              {Math.round(progress * 100)}% · {scroll.scrollPx.toFixed(0)}px
+              {Math.round(progress * 100)}% · {displayPx.toFixed(0)}px
             </span>
             <input
               className="seek"
               type="range"
               min={0}
-              max={Math.max(1, scroll.maxScroll)}
+              max={Math.max(1, effectiveMax)}
               step={1}
-              value={Math.min(scroll.scrollPx, Math.max(1, scroll.maxScroll))}
-              disabled={scroll.maxScroll <= 0}
+              value={Math.min(displayPx, Math.max(1, effectiveMax))}
+              disabled={effectiveMax <= 0}
               onChange={(e) => seekTo(Number(e.target.value))}
               title="Позиция текста"
             />
@@ -390,8 +466,9 @@ export function OperatorApp(): React.JSX.Element {
         </div>
       </aside>
       <main className="preview-zone">
-        <PreviewPane state={state} scroll={scroll} onSeek={seekTo} />
+        <PreviewPane state={state} scroll={scroll} onSeek={seekTo} onLocalMaxScroll={setLocalMax} />
       </main>
+      {toast && <div className="toast">{toast}</div>}
     </div>
   )
 }
