@@ -1,0 +1,79 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: #000;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.prompter-stage {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: #000;
+}
+
+/* Контейнер текста: занимает всё окно, строки позиционируются абсолютно */
+.prompter-content {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.prompter-lines {
+  position: absolute;
+  top: 0;
+  left: 4%;
+  right: 4%;
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+}
+
+/* Строка текста суфлера */
+.line {
+  position: absolute;
+  left: 0;
+  margin: 0;
+  white-space: pre;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.35);
+  transition: font-weight 0.12s ease;
+  padding: 0 1%;
+}
+
+/* Текущая строка у линии чтения — читается "свежими" глазами */
+.line.active {
+  font-weight: 700;
+  opacity: 1;
+}
+
+/* Неактивные строки слегка приглушены — профессиональная подсветка */
+.line:not(.active) {
+  opacity: 0.72;
+}
+
+/* Линия чтения — тонкий ориентир на экране суфлера */
+.reading-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 2px solid rgba(255, 255, 255, 0.35);
+  z-index: 10;
+  pointer-events: none;
+}

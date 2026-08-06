@@ -1,0 +1,46 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { PrompterState, DisplayInfo, ScrollReport } from '../shared/types'
+
+const api = {
+  getState: (): Promise<PrompterState> => ipcRenderer.invoke('state:get'),
+  patchState: (patch: Partial<PrompterState>): void => {
+    ipcRenderer.send('state:patch', patch)
+  },
+  onState: (cb: (state: PrompterState) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: PrompterState): void => cb(state)
+    ipcRenderer.on('state', listener)
+    return () => {
+      ipcRenderer.removeListener('state', listener)
+    }
+  },
+  onScrollReport: (cb: (report: ScrollReport) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, report: ScrollReport): void => cb(report)
+    ipcRenderer.on('scroll-report', listener)
+    return () => {
+      ipcRenderer.removeListener('scroll-report', listener)
+    }
+  },
+  onDisplaysChanged: (cb: () => void): (() => void) => {
+    const listener = (): void => cb()
+    ipcRenderer.on('displays:changed', listener)
+    return () => {
+      ipcRenderer.removeListener('displays:changed', listener)
+    }
+  },
+  listDisplays: (): Promise<DisplayInfo[]> => ipcRenderer.invoke('displays:list'),
+  openPrompter: (displayId: number): void => {
+    ipcRenderer.send('prompter:open', displayId)
+  },
+  closePrompter: (): void => {
+    ipcRenderer.send('prompter:close')
+  },
+  importText: (): Promise<string | null> => ipcRenderer.invoke('import:txt'),
+  reportScroll: (report: ScrollReport): void => {
+    ipcRenderer.send('prompter:scroll', report)
+  },
+  getWindowKind: (): Promise<string> => ipcRenderer.invoke('window:kind')
+}
+
+export type PrompterApi = typeof api
+
+contextBridge.exposeInMainWorld('prompterApi', api)

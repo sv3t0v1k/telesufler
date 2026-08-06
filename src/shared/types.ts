@@ -1,0 +1,73 @@
+export interface AppSettings {
+  // Скорость прокрутки в словах в минуту (профессиональная метрика темпа речи)
+  wpm: number
+  fontSize: number
+  fontFamily: string
+  lineHeight: number
+  // Горизонтальное зеркалирование (для отражающих стеклянных панелей / прайзеров)
+  mirror: boolean
+  // Подсветка текущей строки у линии чтения
+  highlightLine: boolean
+  // Тонкая линия-ориентир на экране суфлера
+  showReadingLine: boolean
+  // Позиция линии чтения в % высоты окна суфлера (сверху)
+  readingLinePos: number
+  // Пустое поле сверху в % высоты окна — текст исчезает там
+  topMargin: number
+  // Пустое поле снизу в % высоты окна — текст появляется там
+  bottomMargin: number
+  textColor: string
+  backgroundColor: string
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  wpm: 120,
+  fontSize: 46,
+  fontFamily: 'Georgia, "Times New Roman", serif',
+  lineHeight: 1.6,
+  mirror: false,
+  highlightLine: true,
+  showReadingLine: false,
+  readingLinePos: 60,
+  topMargin: 12,
+  bottomMargin: 30,
+  textColor: '#ffffff',
+  backgroundColor: '#000000'
+}
+
+export interface PrompterState {
+  text: string
+  settings: AppSettings
+  playing: boolean
+  // Текущая позиция скролла в px (прогресс)
+  scrollPx: number
+  maxScroll: number
+  // Открыто ли окно суфлера
+  prompterOpen: boolean
+}
+
+export interface DisplayInfo {
+  id: number
+  label: string
+  primary: boolean
+  bounds: { x: number; y: number; width: number; height: number }
+  scaleFactor: number
+}
+
+export interface ScrollReport {
+  scrollPx: number
+  maxScroll: number
+}
+
+export interface PrompterApi {
+  getState: () => Promise<PrompterState>
+  patchState: (patch: Partial<PrompterState>) => void
+  onState: (cb: (state: PrompterState) => void) => () => void
+  listDisplays: () => Promise<DisplayInfo[]>
+  openPrompter: (displayId: number) => void
+  closePrompter: () => void
+  importText: () => Promise<string | null>
+  // Отчёт позиции из окна суфлера (scale 1x supervisor и 1x prompter)
+  reportScroll: (report: ScrollReport) => void
+  getWindowKind: () => string
+}
