@@ -1,7 +1,6 @@
-import { app, BrowserWindow, ipcMain, screen, dialog } from 'electron'
+import { app, BrowserWindow, ipcMain, screen, dialog, utilityProcess } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import mammoth from 'mammoth'
 import {
   DEFAULT_SETTINGS,
   MAX_IMPORT_BYTES,
@@ -307,69 +306,49 @@ function listDisplays(): DisplayInfo[] {
 }
 
 // ---------------------------------------------------------------------------
-// Импорт документов: DOCX (mammoth), PDF (pdf-parse), RTF, TXT/MD/SRT
+// Импорт документов: разбор выполняется в изолированном utilityProcess
+// (см. importWorker.ts) с лимитами распаковки/страниц и таймаутом — zip-бомба
+// или патологический PDF не могут уронить главный процесс.
 // ---------------------------------------------------------------------------
+const IMPORT_WORKER_PATH = path.join(__dirname, 'importWorker.js')
+const IMPORT_TIMEOUT_MS = 20_000
 
-async function extractDocument(filePath: string): Promise<string> {
-  const ext = path.extname(filePath).toLowerCase()
-
-  switch (ext) {
-    case '.docx': {
-      const buffer = fs.readFileSync(filePath)
-      const result = await mammoth.extractRawText({ buffer })
-      return result.value ?? ''
-    }
-    case '.pdf': {
-      const buffer = fs.readFileSync(filePath)
-      const { PDFParse } = await import('pdf-parse')
-      const parser = new PDFParse({ data: buffer })
-      try {
-        const data = await parser.getText()
-        return data.text ?? ''
-      } finally {
-        await parser.destroy()
+function parseWithWorker(filePath: string): Promise<ImportResult> {
+  return new Promise((resolve) => {
+    try {
+      const worker = utilityProcess.fork(IMPORT_WORKER_PATH, [], {
+        serviceName: 'telesufler-import',
+        // Жёсткий потолок памяти на разбор; при превышении worker падает сам.
+        execArgv: ['--max-old-space-size=256'],
+        stdio: 'ignore'
+      })
+      let settled = false
+      const finish = (result: ImportResult): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        try {
+          worker.kill()
+        } catch {
+          // уже завершён
+        }
+        resolve(result)
       }
+      const timer = setTimeout(() => {
+        finish({ ok: false, error: 'Файл слишком сложный для разбора' })
+      }, IMPORT_TIMEOUT_MS)
+      worker.on('message', (message) => {
+        const msg = message as { id?: number; result?: ImportResult } | null
+        if (msg && msg.id === 1 && msg.result) finish(msg.result)
+      })
+      worker.on('exit', () => {
+        finish({ ok: false, error: 'Не удалось разобрать файл' })
+      })
+      worker.postMessage({ id: 1, filePath })
+    } catch {
+      resolve({ ok: false, error: 'Не удалось запустить чтение файла' })
     }
-    case '.rtf': {
-      const buffer = fs.readFileSync(filePath, 'utf8')
-      return rtfToText(buffer)
-    }
-    default: {
-      // TXT/MD/SRT: читаем как UTF-8, при искажении пробуем Windows-1251/CP866
-      const buffer = fs.readFileSync(filePath)
-      let text = buffer.toString('utf8')
-      if (text.includes('\uFFFD')) {
-        const win1251 = decodeWindows1251(buffer)
-        text = win1251.includes('\uFFFD') ? text : win1251
-      }
-      return text
-    }
-  }
-}
-
-// RTF → текст: снимаем управляющие группы и коды (достаточно для сценариев Word)
-function rtfToText(rtf: string): string {
-  return rtf
-    .replace(/{\\fonttbl[^}]*}/g, '')
-    .replace(/{\\colortbl[^}]*}/g, '')
-    .replace(/{\\stylesheet[^}]*}/g, '')
-    .replace(/{\\info[^}]*}/g, '')
-    .replace(/\\par[d]?/g, '\n')
-    .replace(/\\tab/g, '\t')
-    .replace(/\\u(-?\d+)\s?/g, (_m, n) => String.fromCharCode(Number(n)))
-    .replace(/\\'([0-9a-fA-F]{2})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/\\[a-z]+-?\d* ?/g, '')
-    .replace(/[{}\\*]/g, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-}
-
-// Декодирование Windows-1251 для старых TXT (важно для русских сценариев).
-const win1251Decoder = new TextDecoder('windows-1251')
-
-function decodeWindows1251(buf: Buffer): string {
-  return win1251Decoder.decode(buf)
+  })
 }
 
 const IMPORTABLE_EXTENSIONS = new Set(['.docx', '.pdf', '.rtf', '.txt', '.md', '.markdown', '.srt', '.vtt', '.sub'])
@@ -415,10 +394,9 @@ function registerIpc(): void {
     }
 
     try {
-      const raw = await extractDocument(filePath)
-      const text = raw.slice(0, MAX_TEXT_LENGTH)
-      if (text.trim().length === 0) return { ok: false, error: 'В файле нет текста' }
-      return { ok: true, text }
+      const raw = await parseWithWorker(filePath)
+      if (!raw.ok) return raw
+      return { ok: true, text: raw.text.slice(0, MAX_TEXT_LENGTH) }
     } catch (err) {
       console.error('Ошибка чтения документа:', err)
       return { ok: false, error: 'Не удалось разобрать файл' }
