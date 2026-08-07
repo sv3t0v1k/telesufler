@@ -103,11 +103,15 @@ export function OperatorApp(): React.JSX.Element {
 
   // ------------------------------------------------------------------
   const textIsChanged = draft !== state.text
+  // Синхронизация из отчётов суфлера применима ТОЛЬКО пока суфлер открыт;
+  // после закрытия окна свежих отчётов нет, и scroll держит устаревший
+  // максимум — переключаемся на локальный режим.
+  const synced = state.prompterOpen && scroll.maxScroll > 0
   // Действующий максимум скролла: отчёты суфлера, либо локальная оценка
-  const effectiveMax = scroll.maxScroll > 0 ? scroll.maxScroll : localMax
+  const effectiveMax = synced ? scroll.maxScroll : localMax
   // Позиция для слайдера/прогресса: отчёты суфлера (открыт), либо
   // state.scrollPx (закрыт — отчётов нет, двигаем сами)
-  const displayPx = scroll.maxScroll > 0 ? scroll.scrollPx : state.scrollPx
+  const displayPx = synced ? scroll.scrollPx : state.scrollPx
   const progress = effectiveMax > 0 ? Math.min(1, Math.max(0, displayPx / effectiveMax)) : 0
   const words = draft.trim() ? draft.trim().split(/\s+/).length : 0
   const estMinutes = state.settings.wpm > 0 ? words / state.settings.wpm : 0
@@ -466,7 +470,7 @@ export function OperatorApp(): React.JSX.Element {
         </div>
       </aside>
       <main className="preview-zone">
-        <PreviewPane state={state} scroll={scroll} onSeek={seekTo} onLocalMaxScroll={setLocalMax} />
+        <PreviewPane state={state} scroll={scroll} prompterOpen={state.prompterOpen} onSeek={seekTo} onLocalMaxScroll={setLocalMax} />
       </main>
       {toast && <div className="toast">{toast}</div>}
     </div>

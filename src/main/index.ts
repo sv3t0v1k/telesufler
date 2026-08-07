@@ -28,28 +28,26 @@ const FALLBACK_STATE: PrompterState = {
   prompterOpen: false
 }
 
-function parseStateFile(filePath: string): PrompterState | null {
+function parseStateFile(filePath: string): unknown {
   try {
     if (!fs.existsSync(filePath)) return null
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'))
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-    return {
-      ...FALLBACK_STATE,
-      ...parsed,
-      settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) }
-    }
+    return parsed
   } catch (err) {
     console.error('Не удалось прочитать состояние:', err)
     return null
   }
 }
 
+// Сохранённый файл может быть подправлен/повреждён — прогоняем его через ту же
+// валидацию, что и IPC-патчи (белый список, диапазоны, hex), чтобы отравленное
+// состояние (огромные fontSize/wpm/scrollPx) не попадало на старте в state.
 function loadState(): PrompterState {
-  return (
-    parseStateFile(STORE_PATH) ??
-    parseStateFile(STORE_BAK) ?? // при повреждении основного файла — из резервной копии
-    { ...FALLBACK_STATE }
-  )
+  const raw = parseStateFile(STORE_PATH) ?? parseStateFile(STORE_BAK) // при повреждении основного файла — из резервной копии
+  if (!raw) return { ...FALLBACK_STATE }
+  const p = sanitizePatch(raw, DEFAULT_SETTINGS)
+  return { ...FALLBACK_STATE, ...p, settings: { ...DEFAULT_SETTINGS, ...(p.settings ?? {}) } }
 }
 
 // Атомарная запись: сначала во временный файл, затем rename (перезапись
@@ -101,7 +99,9 @@ function flushPersist(): void {
 // ---------------------------------------------------------------------------
 // Единый источник состояния (single source of truth)
 // ---------------------------------------------------------------------------
-let state: PrompterState = loadState()
+// Внимание: state инициализируется ПОСЛЕ объявления sanitizePatch/sanitizeSettings
+// (см. ниже) — loadState гоняет сохранённый файл через валидацию, а она ссылается
+// на константы SETTINGS_RANGES/MAX_SCROLL_PX, иначе был бы TDZ ReferenceError.
 
 let operatorWindow: BrowserWindow | null = null
 let prompterWindow: BrowserWindow | null = null
@@ -118,8 +118,10 @@ function broadcast(): void {
 
 function updateState(patch: Partial<PrompterState>): void {
   if (patch.text !== undefined && patch.text !== state.text) {
-    // При смене текста сбрасываем транспорт в начало
-    state = { ...state, text: patch.text, scrollPx: 0, maxScroll: 0, playing: false }
+    // При смене текста сбрасываем транспорт в начало, остальные поля патча
+    // (например, settings) применяем целиком — не теряем их.
+    const { text, ...rest } = patch
+    state = { ...state, ...rest, text, scrollPx: 0, maxScroll: 0, playing: false }
   } else {
     state = { ...state, ...patch }
   }
@@ -161,7 +163,11 @@ function sanitizeSettings(settings: unknown, base: PrompterState['settings']): P
   return out as unknown as PrompterState["settings"]
 }
 
-function sanitizePatch(patch: unknown): Partial<PrompterState> {
+// Верхний предел прокрутки: текст ограничен MAX_TEXT_LENGTH, строки — максимумом
+// fontSize*lineHeight. Запас 1e8 px исключает мусорные 1e308 при сохранении OOM-логики.
+const MAX_SCROLL_PX = 1e8
+
+function sanitizePatch(patch: unknown, baseSettings: PrompterState['settings'] = state.settings): Partial<PrompterState> {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return {}
   const p = patch as Record<string, unknown>
   const out: Partial<PrompterState> = {}
@@ -170,25 +176,29 @@ function sanitizePatch(patch: unknown): Partial<PrompterState> {
   }
   if (typeof p.playing === 'boolean') out.playing = p.playing
   if (typeof p.scrollPx === 'number' && Number.isFinite(p.scrollPx)) {
-    out.scrollPx = Math.max(0, Math.round(p.scrollPx))
+    out.scrollPx = Math.min(MAX_SCROLL_PX, Math.max(0, Math.round(p.scrollPx)))
   }
   if (typeof p.maxScroll === 'number' && Number.isFinite(p.maxScroll)) {
-    out.maxScroll = Math.max(0, Math.round(p.maxScroll))
+    out.maxScroll = Math.min(MAX_SCROLL_PX, Math.max(0, Math.round(p.maxScroll)))
   }
   if (p.settings !== undefined) {
-    out.settings = sanitizeSettings(p.settings, state.settings)
+    out.settings = sanitizeSettings(p.settings, baseSettings)
   }
   return out
 }
+
+let state: PrompterState = loadState()
 
 // ---------------------------------------------------------------------------
 // Окна
 // ---------------------------------------------------------------------------
 function hardenWindow(win: BrowserWindow): void {
-  // Запрещаем уводить окно на посторонние URL и всплывающие окна
+  // Запрещаем уводить окно на посторонние URL и всплывающие окна.
+  // Навигация в приложении не используется (loadFile/loadURL на старте
+  // событие will-navigate НЕ порождают) — блокируем всё.
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => {
-    if (!event.url.startsWith('file://')) event.preventDefault()
+    event.preventDefault()
   })
 }
 
@@ -212,7 +222,10 @@ function createOperatorWindow(): void {
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
-      sandbox: true
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true
     }
   })
   hardenWindow(operatorWindow)
@@ -231,7 +244,10 @@ function createPrompterWindow(displayId: number | null): void {
     displays.find((d) => d.id === displayId) ?? displays.find((d) => d.id === selectedDisplayId) ?? screen.getPrimaryDisplay()
 
   selectedDisplayId = display.id
-  const { x, y, width, height } = display.bounds
+  // Используем workArea: macOS не даёт перекрыть строку меню, из-за чего окно
+  // со bounds дисплея (y=0..height) сдвигается вниз и теряет ~39px снизу.
+  // workArea исключает меню/док — окно полностью помещается в видимую область.
+  const { x, y, width, height } = display.workArea
 
   const win = new BrowserWindow({
     x,
@@ -250,7 +266,10 @@ function createPrompterWindow(displayId: number | null): void {
     title: 'Телесуфлер',
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
-      sandbox: true
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true
     }
   })
   prompterWindow = win

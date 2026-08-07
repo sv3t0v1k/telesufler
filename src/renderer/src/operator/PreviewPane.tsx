@@ -17,11 +17,13 @@ import {
 export function PreviewPane({
   state,
   scroll,
+  prompterOpen,
   onSeek,
   onLocalMaxScroll
 }: {
   state: PrompterState
   scroll: ScrollReport
+  prompterOpen: boolean
   onSeek: (scrollPx: number) => void
   // Максимум скролла в px СУФЛЕРА, оценённый локально (нужен оператору,
   // пока суфлер закрыт и отчётов нет)
@@ -95,7 +97,8 @@ export function PreviewPane({
 
   // px превью на 1 px суфлера: точное отношение при открытом суфлере,
   // константный масштаб — когда закрыт
-  const ratio = scroll.maxScroll > 0 ? maxScrollPreview / scroll.maxScroll : scale
+  const synced = prompterOpen && scroll.maxScroll > 0
+  const ratio = synced ? maxScrollPreview / scroll.maxScroll : scale
   ratioRef.current = ratio
   maxRef.current = maxScrollPreview
 
@@ -105,20 +108,22 @@ export function PreviewPane({
   }, [maxScrollPreview, scale])
 
   // Синхронизация позиции: суфлер открыт → его отчёты (точное положение),
-  // закрыт → state.scrollPx (наши же seek/стоп), переведённый через scale
+  // закрыт → state.scrollPx (наши же seek/стоп), переведённый через scale.
+  // Гейт по prompterOpen: после закрытия окна отчётов больше нет, и scroll
+  // держит устаревшие данные — их нельзя использовать.
   useEffect(() => {
-    if (scroll.maxScroll > 0) {
+    if (prompterOpen && scroll.maxScroll > 0) {
       setPosPx(clamp(scroll.scrollPx * ratio, 0, maxScrollPreview))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scroll.scrollPx, scroll.maxScroll, maxScrollPreview])
+  }, [prompterOpen, scroll.scrollPx, scroll.maxScroll, maxScrollPreview])
 
   useEffect(() => {
-    if (scroll.maxScroll <= 0) {
+    if (!prompterOpen || scroll.maxScroll <= 0) {
       setPosPx(clamp(state.scrollPx * scale, 0, maxScrollPreview))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.scrollPx, scroll.maxScroll, scale, maxScrollPreview])
+  }, [state.scrollPx, prompterOpen, scroll.maxScroll, scale, maxScrollPreview])
 
   const pos = clamp(posPx, 0, maxScrollPreview)
 

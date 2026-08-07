@@ -143,8 +143,9 @@ export function PrompterApp(): React.JSX.Element {
       }
       pos = clamp(pos + speed * dt, 0, maxScrollRef.current)
 
-      // Автостоп: доехали до конца текста
-      if (s.playing && maxScrollRef.current > 0 && pos >= maxScrollRef.current) {
+      // Автостоп: доехали до конца текста (maxScroll===0 — текст весь на экране,
+      // двигаться некуда — сразу останавливаем, иначе rAF крутился бы вечно)
+      if (s.playing && pos >= maxScrollRef.current) {
         api.patchState({ playing: false })
       }
 
