@@ -2,7 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_SETTINGS, type PrompterState } from '@shared/types'
 import { getApi } from '../api'
 import { breakLines, measureWordPx } from '../lib/measure'
-import { activeLineIndex, clamp, computeMaxScroll, highlightBackground, textWidthForWindow, visibleLineRange } from '../lib/geometry'
+import {
+  activeLineIndex,
+  charAnchorAtLines,
+  clamp,
+  computeMaxScroll,
+  highlightBackground,
+  scrollPosForAnchor,
+  textWidthForWindow,
+  visibleLineRange
+} from '../lib/geometry'
 
 export function PrompterApp(): React.JSX.Element {
   const api = getApi()
@@ -32,8 +41,27 @@ export function PrompterApp(): React.JSX.Element {
   const mirrorRef = useRef(false)
   const visibleRangeRef = useRef({ first: 0, last: 0 })
 
+  // Снапшот геометрии прошлого кадра — для символьного якоря при смене
+  // раскладки (fontSize/lineHeight/поля/ширина): строки переносятся заново,
+  // поэтому пиксельная позиция должна быть пересчитана по тому же фрагменту.
+  const prevGeomRef = useRef<{ lines: string[]; lineH: number; readingY: number; bottomStart: number } | null>(null)
+
   const stateRef = useRef(state)
   stateRef.current = state
+
+  // Всё, что влияет на раскладку строк и их экранные координаты. При изменении
+  // движок нужно разбудить: строки в React-рендере пересчитываются мгновенно,
+  // а transform/виртуализация живут в rAF-цикле, который спит на паузе.
+  const geometryKey = [
+    state.settings.fontSize,
+    state.settings.lineHeight,
+    state.settings.fontFamily,
+    state.settings.readingLinePos,
+    state.settings.topMargin,
+    state.settings.bottomMargin,
+    viewport.w,
+    viewport.h
+  ].join('|')
 
   // ------------------------------------------------------------------
   useEffect(() => {
@@ -55,6 +83,8 @@ export function PrompterApp(): React.JSX.Element {
   // должен сбрасывать позицию в 0.
   const appliedScrollRef = useRef<number | null>(null)
   const appliedTextRef = useRef<string | null>(null)
+  // Будильник: geometryKey добирает fontSize/lineHeight/поля/размер окна — даже
+  // на паузе движок проснётся и пересчитает transform/активную строку/диапазон.
   useEffect(() => {
     if (appliedScrollRef.current !== state.scrollPx || appliedTextRef.current !== state.text) {
       appliedScrollRef.current = state.scrollPx
@@ -62,7 +92,8 @@ export function PrompterApp(): React.JSX.Element {
       jumpRef.current = state.scrollPx
     }
     wakeRef.current?.()
-  }, [state.scrollPx, state.text, state.playing])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.scrollPx, state.text, state.playing, geometryKey])
 
   // ------------------------------------------------------------------
   const { settings, text } = state
@@ -140,6 +171,33 @@ export function PrompterApp(): React.JSX.Element {
           maxScroll: Math.round(maxScrollRef.current),
           viewportW: Math.round(window.innerWidth)
         })
+      }
+
+      // Смена раскладки (шрифт/поля/ширина/текст): строки переносились заново.
+      // Удерживаем под линией чтения тот же фрагмент через символьный якорь —
+      // и на паузе, и во время воспроизведения (чтение не прыгает на другой
+      // фрагмент при подгонке размера в эфире).
+      const geom = {
+        lines: linesRef.current,
+        lineH: lineHRef.current,
+        readingY: readingYRef.current,
+        bottomStart: bottomStartRef.current
+      }
+      const prev = prevGeomRef.current
+      const geomChanged =
+        !prev || prev.lines !== geom.lines || prev.lineH !== geom.lineH || prev.readingY !== geom.readingY || prev.bottomStart !== geom.bottomStart
+      if (geomChanged) {
+        if (prev && prev.lines.length > 0) {
+          const anchor = charAnchorAtLines(prev.lines, prev.lineH, prev.readingY, prev.bottomStart, pos)
+          pos = scrollPosForAnchor(anchor, geom.lines, geom.lineH, geom.readingY, geom.bottomStart, maxScrollRef.current)
+          lastReport = 0
+          api.reportScroll({
+            scrollPx: Math.round(pos),
+            maxScroll: Math.round(maxScrollRef.current),
+            viewportW: Math.round(window.innerWidth)
+          })
+        }
+        prevGeomRef.current = geom
       }
       pos = clamp(pos + speed * dt, 0, maxScrollRef.current)
 
@@ -252,8 +310,14 @@ export function PrompterApp(): React.JSX.Element {
   }, [])
 
   // ------------------------------------------------------------------
-  const visibleLines: string[] = []
-  for (let i = visibleRange.first; i <= visibleRange.last; i++) visibleLines.push(lines[i])
+  // Видимые строки. visibleRange может быть устаревшим на один кадр после резкой
+  // смены шрифта (число строк переноса изменилось) — пропускаем вышедшие за пределы.
+  const visibleItems: { i: number; text: string }[] = []
+  for (let i = visibleRange.first; i <= visibleRange.last; i++) {
+    const t = lines[i]
+    if (t === undefined) continue
+    visibleItems.push({ i, text: t })
+  }
 
   const highlightBg = settings.highlightLine ? highlightBackground(settings.backgroundColor) : undefined
 
@@ -274,8 +338,7 @@ export function PrompterApp(): React.JSX.Element {
       />
       <div className="prompter-content" style={{ height: totalH + topGapPx + bottomGapPx }}>
         <div ref={contentRef} className="prompter-lines">
-          {visibleLines.map((lineText, offset) => {
-            const i = visibleRange.first + offset
+          {visibleItems.map(({ i, text: lineText }) => {
             const isEmpty = lineText.length === 0
             return (
               <div

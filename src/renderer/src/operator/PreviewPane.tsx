@@ -3,10 +3,12 @@ import type { PrompterState, ScrollReport } from '@shared/types'
 import { breakLines } from '../lib/measure'
 import {
   activeLineIndex,
+  charAnchorAtLines,
   clamp,
   computeMaxScroll,
   highlightBackground,
   PREVIEW_SCALE_FALLBACK,
+  scrollPosForAnchor,
   textWidthForWindow,
   visibleLineRange
 } from '../lib/geometry'
@@ -124,6 +126,39 @@ export function PreviewPane({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.scrollPx, prompterOpen, scroll.maxScroll, scale, maxScrollPreview])
+
+  // Символьный якорь при смене раскладки (закрытый суфлер): та же геометрия,
+  // что в окне суфлера — при изменении размера/шрифта/полей пересчитываем
+  // позицию так, чтобы под линией чтения остался тот же фрагмент текста.
+  const geomKey = [
+    settings.fontSize,
+    settings.lineHeight,
+    settings.fontFamily,
+    winW,
+    settings.readingLinePos,
+    settings.topMargin,
+    settings.bottomMargin
+  ].join('|')
+  const prevKeyRef = useRef(geomKey)
+  const snapRef = useRef<{ lines: string[]; lineH: number; readingY: number; bottomStart: number } | null>(null)
+  // Эффект декларирован РАНЬШЕ, чем обновление snapRef, поэтому в момент
+  // запуска snapRef содержит геометрию ПРЕДЫДУЩЕГО рендера — то, что нужно.
+  useEffect(() => {
+    if (geomKey === prevKeyRef.current) return
+    prevKeyRef.current = geomKey
+    const prev = snapRef.current
+    if (!prompterOpen && prev && prev.lines.length > 0) {
+      setPosPx((cur) => {
+        const anchor = charAnchorAtLines(prev.lines, prev.lineH, prev.readingY, prev.bottomStart, cur)
+        return scrollPosForAnchor(anchor, lines, lineH, readingY, bottomStart, maxScrollPreview)
+      })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [geomKey])
+  useEffect(() => {
+    snapRef.current = { lines, lineH, readingY, bottomStart }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  })
 
   const pos = clamp(posPx, 0, maxScrollPreview)
 

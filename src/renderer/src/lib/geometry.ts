@@ -72,3 +72,48 @@ export function isDarkColor(hex: string): boolean {
 export function highlightBackground(bgColor: string): string {
   return isDarkColor(bgColor) ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)'
 }
+
+// ---------------------------------------------------------------------------
+// Символьный якорь: какой фрагмент текста «лежит» под линией чтения.
+// Позиция скролла хранится в px «документа», но при смене шрифта/ширины строки
+// переносится заново и индексы строк меняются — пиксельная позиция больше не
+// соответствует тому же тексту. Якорь позволяет удержать под линией чтения тот
+// же фрагмент (например, при изменении размера текста оператором).
+// ---------------------------------------------------------------------------
+export function charAnchorAtLines(
+  lines: string[],
+  lineH: number,
+  readingY: number,
+  bottomStart: number,
+  pos: number
+): number {
+  if (lines.length === 0) return 0
+  const idx = activeLineIndex(readingY, bottomStart, pos, lineH, lines.length)
+  let start = 0
+  for (let i = 0; i < idx; i++) start += lines[i].length + 1
+  const lineLen = lines[idx].length
+  const yLine = bottomStart - pos + idx * lineH
+  const frac = lineLen > 0 ? clamp((readingY - yLine) / lineH, 0, 1) : 0
+  return start + frac * lineLen
+}
+
+// Обратная операция: позиция, при которой фрагмент anchor ложится на линию чтения.
+export function scrollPosForAnchor(
+  anchor: number,
+  lines: string[],
+  lineH: number,
+  readingY: number,
+  bottomStart: number,
+  maxScroll: number
+): number {
+  if (lines.length === 0) return 0
+  let acc = 0
+  let i = 0
+  while (i < lines.length - 1 && acc + lines[i].length < anchor) {
+    acc += lines[i].length + 1
+    i++
+  }
+  const lineLen = lines[i].length || 1
+  const frac = clamp((anchor - acc) / lineLen, 0, 1)
+  return clamp(bottomStart - readingY + (i + frac) * lineH, 0, maxScroll)
+}
