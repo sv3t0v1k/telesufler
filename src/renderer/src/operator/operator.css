@@ -6,18 +6,17 @@
 
 :root {
   color-scheme: dark;
-  --bg: #101318;
-  --panel: #171b22;
-  --panel-2: #1d222b;
-  --border: #2a313d;
-  --text: #e6e9ef;
-  --muted: #8a93a2;
-  --accent: #4f8cff;
-  --accent-2: #3a6fd1;
-  /* Достаточный контраст белого текста на кнопках (AA 4.5:1) */
-  --accent-strong: #2f66d6;
-  --danger: #e5534b;
-  --ok: #3fb950;
+  --bg: #090c12;
+  --panel: #0e1118;
+  --panel-2: #11151c;
+  --border: #151a24;
+  --text: #c4cad6;
+  --muted: #636b7a;
+  --accent: #3a6bd8;
+  --accent-2: #2f5fc2;
+  --accent-strong: #2654b8;
+  --danger: #cc4840;
+  --ok: #2e9e3e;
   --radius: 8px;
 }
 
@@ -151,7 +150,7 @@ body {
 
 .script-input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(79, 140, 255, 0.2);
+  box-shadow: 0 0 0 2px rgba(58, 107, 216, 0.15);
 }
 
 .stats-row {
@@ -385,7 +384,7 @@ input[type='range'] {
 }
 
 .preview-screen:hover {
-  border-color: #3a4352;
+  border-color: #1e2430;
 }
 
 .seek {
@@ -464,4 +463,21 @@ input[type='range'] {
     opacity: 1;
     transform: translateY(0);
   }
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #1e2532;
 }

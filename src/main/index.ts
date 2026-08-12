@@ -231,7 +231,7 @@ function createOperatorWindow(): void {
     minWidth: 940,
     minHeight: 600,
     title: 'Телесуфлер — оператор',
-    backgroundColor: '#101318',
+    backgroundColor: '#090c12',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
