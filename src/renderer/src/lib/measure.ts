@@ -51,14 +51,14 @@ export function breakLines(text: string, fontSize: number, fontFamily: string, w
   const key = `${hashText(text)}:${text.length}:${fontSize}:${fontFamily}:${Math.round(width * 10)}`
   return withCache(key, () => {
     const ctx = getMeasureCtx()
-    ctx.font = `${fontSize}px ${fontFamily}`
+    ctx.font = `bold ${fontSize}px ${fontFamily}`
     const lines: string[] = []
     for (const paragraph of text.split(/\r?\n/)) {
       const words = paragraph.split(/\s+/).filter(Boolean)
       let line = ''
       for (const word of words) {
         const candidate = line ? `${line} ${word}` : word
-        if (line && withLetterSpacing(() => ctx.measureText(candidate).width) > width) {
+        if (line && withLetterSpacing(() => ctx.measureText(candidate).width) > width - 4) {
           lines.push(line)
           line = word
         } else {
