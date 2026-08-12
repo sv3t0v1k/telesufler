@@ -28,8 +28,8 @@ const api = {
     }
   },
   listDisplays: (): Promise<DisplayInfo[]> => ipcRenderer.invoke('displays:list'),
-  openPrompter: (displayId: number): void => {
-    ipcRenderer.send('prompter:open', displayId)
+  openPrompter: (displayId: number, mode: 'fullscreen' | 'window'): void => {
+    ipcRenderer.send('prompter:open', displayId, mode)
   },
   closePrompter: (): void => {
     ipcRenderer.send('prompter:close')

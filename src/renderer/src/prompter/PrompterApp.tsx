@@ -21,7 +21,8 @@ export function PrompterApp(): React.JSX.Element {
     playing: false,
     scrollPx: 0,
     maxScroll: 0,
-    prompterOpen: true
+    prompterOpen: true,
+    prompterMode: 'fullscreen'
   })
   const [viewport, setViewport] = useState({ w: window.innerWidth, h: window.innerHeight })
   const [visibleRange, setVisibleRange] = useState({ first: 0, last: 0 })

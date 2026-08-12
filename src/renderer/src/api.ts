@@ -30,12 +30,14 @@ function buildFallback() {
       topMargin: 12,
       bottomMargin: 30,
       textColor: '#ffffff',
-      backgroundColor: '#000000'
+      backgroundColor: '#000000',
+      alwaysOnTop: false
     },
     playing: false,
     scrollPx: 0,
     maxScroll: 0,
-    prompterOpen: true
+    prompterOpen: true,
+    prompterMode: 'fullscreen'
   }
 
   const listeners: Array<(s: PrompterState) => void> = []

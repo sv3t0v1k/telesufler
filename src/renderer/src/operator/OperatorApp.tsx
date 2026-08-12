@@ -29,7 +29,8 @@ export function OperatorApp(): React.JSX.Element {
     playing: false,
     scrollPx: 0,
     maxScroll: 0,
-    prompterOpen: false
+    prompterOpen: false,
+    prompterMode: 'fullscreen'
   })
   const [draft, setDraft] = useState('')
   const [displays, setDisplays] = useState<DisplayInfo[]>([])
@@ -154,8 +155,8 @@ export function OperatorApp(): React.JSX.Element {
     }
   }
 
-  const openPrompter = (): void => {
-    if (selectedDisplay != null) api.openPrompter(selectedDisplay)
+  const openPrompter = (mode?: 'fullscreen' | 'window'): void => {
+    if (selectedDisplay != null) api.openPrompter(selectedDisplay, mode ?? state.prompterMode)
   }
   const closePrompter = (): void => {
     api.closePrompter()
@@ -443,6 +444,21 @@ export function OperatorApp(): React.JSX.Element {
             </span>
           </div>
           <label className="field">
+            <span>Режим</span>
+            <select
+              value={state.prompterMode}
+              onChange={(e) => {
+                const mode = e.target.value as 'fullscreen' | 'window'
+                patch({ prompterMode: mode })
+                // Если суфлер открыт — пересоздаём окно в новом режиме
+                if (state.prompterOpen) openPrompter(mode)
+              }}
+            >
+              <option value="fullscreen">Во весь экран</option>
+              <option value="window">В окне</option>
+            </select>
+          </label>
+          <label className="field">
             <span>Монитор</span>
             <select
               value={selectedDisplay ?? ''}
@@ -456,10 +472,20 @@ export function OperatorApp(): React.JSX.Element {
               ))}
             </select>
           </label>
+          {state.prompterMode === 'window' && (
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={state.settings.alwaysOnTop}
+                onChange={(e) => patchSettings({ alwaysOnTop: e.target.checked })}
+              />
+              <span>Поверх всех окон</span>
+            </label>
+          )}
           <div className="row">
             {!state.prompterOpen ? (
-              <button className="btn primary" onClick={openPrompter} disabled={selectedDisplay == null}>
-                Открыть на экране →→
+              <button className="btn primary" onClick={() => openPrompter()} disabled={selectedDisplay == null}>
+                {state.prompterMode === 'window' ? 'Открыть в окне' : 'Открыть на экране →→'}
               </button>
             ) : (
               <button className="btn danger" onClick={closePrompter}>

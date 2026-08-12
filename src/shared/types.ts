@@ -18,6 +18,8 @@ export interface AppSettings {
   bottomMargin: number
   textColor: string
   backgroundColor: string
+  // Поверх всех окон в оконном режиме суфлера
+  alwaysOnTop: boolean
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -32,7 +34,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   topMargin: 12,
   bottomMargin: 30,
   textColor: '#ffffff',
-  backgroundColor: '#000000'
+  backgroundColor: '#000000',
+  alwaysOnTop: false
 }
 
 export interface PrompterState {
@@ -44,6 +47,10 @@ export interface PrompterState {
   maxScroll: number
   // Открыто ли окно суфлера
   prompterOpen: boolean
+  // Режим открытия окна суфлера: во весь экран или в обычном окне
+  prompterMode: 'fullscreen' | 'window'
+  // Последние координаты и размер окна суфлера в оконном режиме
+  prompterWindowBounds?: { x: number; y: number; width: number; height: number }
 }
 
 export interface DisplayInfo {
@@ -73,7 +80,7 @@ export interface PrompterApi {
   patchState: (patch: Partial<PrompterState>) => void
   onState: (cb: (state: PrompterState) => void) => () => void
   listDisplays: () => Promise<DisplayInfo[]>
-  openPrompter: (displayId: number) => void
+  openPrompter: (displayId: number, mode: 'fullscreen' | 'window') => void
   closePrompter: () => void
   importText: () => Promise<ImportResult>
   // Отчёт позиции из окна суфлера (scale 1x supervisor и 1x prompter)

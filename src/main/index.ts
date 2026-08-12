@@ -24,7 +24,8 @@ const FALLBACK_STATE: PrompterState = {
   playing: false,
   scrollPx: 0,
   maxScroll: 0,
-  prompterOpen: false
+  prompterOpen: false,
+  prompterMode: 'fullscreen'
 }
 
 function parseStateFile(filePath: string): unknown {
@@ -104,6 +105,7 @@ function flushPersist(): void {
 
 let operatorWindow: BrowserWindow | null = null
 let prompterWindow: BrowserWindow | null = null
+let prompterWindowMode: 'fullscreen' | 'window' | null = null
 let selectedDisplayId: number | null = null
 
 function broadcast(): void {
@@ -151,7 +153,7 @@ function sanitizeSettings(settings: unknown, base: PrompterState['settings']): P
       out[key] = Math.min(max, Math.max(min, s[key] as number))
     }
   }
-  for (const key of ['mirror', 'highlightLine', 'showReadingLine']) {
+  for (const key of ['mirror', 'highlightLine', 'showReadingLine', 'alwaysOnTop']) {
     if (typeof s[key] === 'boolean') out[key] = s[key]
   }
   if (typeof s.textColor === 'string' && HEX_COLOR_RE.test(s.textColor)) out.textColor = s.textColor
@@ -182,6 +184,18 @@ function sanitizePatch(patch: unknown, baseSettings: PrompterState['settings'] =
   }
   if (p.settings !== undefined) {
     out.settings = sanitizeSettings(p.settings, baseSettings)
+  }
+  if (p.prompterMode === 'fullscreen' || p.prompterMode === 'window') {
+    out.prompterMode = p.prompterMode
+  }
+  if (p.prompterWindowBounds !== undefined && p.prompterWindowBounds !== null) {
+    const b = p.prompterWindowBounds as Record<string, unknown>
+    if (typeof b.x === 'number' && typeof b.y === 'number' && typeof b.width === 'number' && typeof b.height === 'number') {
+      const bounds = { x: Math.round(b.x), y: Math.round(b.y), width: Math.min(10000, Math.max(200, Math.round(b.width))), height: Math.min(10000, Math.max(150, Math.round(b.height))) }
+      if (Number.isFinite(bounds.x) && Number.isFinite(bounds.y) && Number.isFinite(bounds.width) && Number.isFinite(bounds.height)) {
+        out.prompterWindowBounds = bounds
+      }
+    }
   }
   return out
 }
@@ -237,51 +251,103 @@ function createOperatorWindow(): void {
   })
 }
 
-function createPrompterWindow(displayId: number | null): void {
+function createPrompterWindow(displayId: number | null, mode: 'fullscreen' | 'window'): void {
   const displays = screen.getAllDisplays()
   const display =
     displays.find((d) => d.id === displayId) ?? displays.find((d) => d.id === selectedDisplayId) ?? screen.getPrimaryDisplay()
 
   selectedDisplayId = display.id
-  // Используем workArea: macOS не даёт перекрыть строку меню, из-за чего окно
-  // со bounds дисплея (y=0..height) сдвигается вниз и теряет ~39px снизу.
-  // workArea исключает меню/док — окно полностью помещается в видимую область.
-  const { x, y, width, height } = display.workArea
 
-  const win = new BrowserWindow({
-    x,
-    y,
-    width,
-    height,
-    frame: false,
-    resizable: false,
-    movable: false,
-    minimizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    backgroundColor: state.settings.backgroundColor,
-    title: 'Телесуфлер',
-    webPreferences: {
-      preload: path.join(__dirname, '../preload/index.js'),
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      webSecurity: true
-    }
-  })
+  const isWindow = mode === 'window'
+  prompterWindowMode = mode
+
+  // Снапшот размеров окна — снимаем в 'close' (окно ещё цело), сохраняем в 'closed'.
+  let windowBoundsOnClose: { x: number; y: number; width: number; height: number } | null = null
+
+  let win: BrowserWindow
+
+  if (isWindow) {
+    const savedBounds = state.prompterWindowBounds
+    const w = (savedBounds?.width && savedBounds.width >= 200) ? savedBounds.width : 1280
+    const h = (savedBounds?.height && savedBounds.height >= 150) ? savedBounds.height : 720
+    // Центрируем на выбранном дисплее, если нет сохранённой позиции; если есть —
+    // восстанавливаем, но только если она попадает хотя бы частично на любой экран.
+    const allBounds = displays.map((d) => d.workArea)
+    const onScreen = savedBounds && allBounds.some((area) => {
+      const x = savedBounds.x, y = savedBounds.y
+      return x < area.x + area.width && x + savedBounds.width > area.x &&
+             y < area.y + area.height && y + savedBounds.height > area.y
+    })
+    const x = onScreen ? savedBounds.x : Math.round(display.workArea.x + (display.workArea.width - w) / 2)
+    const y = onScreen ? savedBounds.y : Math.round(display.workArea.y + (display.workArea.height - h) / 2)
+
+    win = new BrowserWindow({
+      x, y, width: w, height: h,
+      minWidth: 480,
+      minHeight: 270,
+      frame: true,
+      resizable: true,
+      movable: true,
+      minimizable: true,
+      maximizable: true,
+      fullscreenable: false,
+      alwaysOnTop: state.settings.alwaysOnTop,
+      skipTaskbar: false,
+      backgroundColor: state.settings.backgroundColor,
+      title: 'Телесуфлер',
+      webPreferences: {
+        preload: path.join(__dirname, '../preload/index.js'),
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true
+      }
+    })
+
+    // Снимаем размеры в 'close' — окно ещё живо
+    win.on('close', () => {
+      try {
+        const b = win.getBounds()
+        windowBoundsOnClose = { x: b.x, y: b.y, width: b.width, height: b.height }
+      } catch { /* окно может быть уже невалидно */ }
+    })
+  } else {
+    const { x, y, width, height } = display.workArea
+    win = new BrowserWindow({
+      x, y, width, height,
+      frame: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      backgroundColor: state.settings.backgroundColor,
+      title: 'Телесуфлер',
+      webPreferences: {
+        preload: path.join(__dirname, '../preload/index.js'),
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true
+      }
+    })
+    win.setAlwaysOnTop(true, 'screen-saver')
+    win.setMenu(null)
+  }
+
   prompterWindow = win
-  win.setAlwaysOnTop(true, 'screen-saver')
-  win.setMenu(null)
   hardenWindow(win)
   loadRenderer(win, 'prompter')
 
   win.on('closed', () => {
-    // Закрываем только если это всё ещё текущее окно (защита от гонок)
     if (prompterWindow === win) {
       prompterWindow = null
-      state = { ...state, prompterOpen: false }
+      prompterWindowMode = null
+      const patch: Partial<PrompterState> = { prompterOpen: false }
+      if (windowBoundsOnClose) patch.prompterWindowBounds = windowBoundsOnClose
+      state = { ...state, ...patch }
       persist(state)
       broadcast()
     }
@@ -407,18 +473,18 @@ function registerIpc(): void {
     updateState(sanitizePatch(patch))
   })
 
-  ipcMain.on('prompter:open', (_event, displayId: number | null) => {
+  ipcMain.on('prompter:open', (_event, displayId: number | null, mode?: 'fullscreen' | 'window') => {
+    const resolvedMode = (mode === 'fullscreen' || mode === 'window') ? mode : state.prompterMode
     const existing = prompterWindow && !prompterWindow.isDestroyed() ? prompterWindow : null
     if (existing) {
-      if (displayId === null || displayId === selectedDisplayId) return
+      if (displayId === selectedDisplayId && resolvedMode === prompterWindowMode) return
       existing.once('closed', () => {
-        // Повторная проверка: окно могло быть пересоздано другим вызовом
-        if (!prompterWindow || prompterWindow.isDestroyed()) createPrompterWindow(displayId)
+        if (!prompterWindow || prompterWindow.isDestroyed()) createPrompterWindow(displayId, resolvedMode)
       })
       existing.close()
       return
     }
-    createPrompterWindow(displayId)
+    createPrompterWindow(displayId, resolvedMode)
   })
 
   ipcMain.on('prompter:close', () => {
