@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, screen, dialog, utilityProcess } from 'electron'
+import { autoUpdater } from 'electron-updater'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
@@ -526,6 +527,8 @@ if (!gotLock) {
 
     registerIpc()
     createOperatorWindow()
+
+    autoUpdater.checkForUpdatesAndNotify()
 
     screen.on('display-added', () => {
       broadcast()
