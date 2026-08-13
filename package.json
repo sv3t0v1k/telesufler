@@ -29,6 +29,7 @@
       "package.json"
     ],
     "electronDist": "node_modules/electron/dist",
+    "artifactName": "telesufler-${version}-${arch}.${ext}",
     "mac": {
       "category": "public.app-category.video",
       "target": ["dmg", "zip"],
