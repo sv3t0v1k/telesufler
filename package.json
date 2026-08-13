@@ -42,7 +42,11 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "installerLanguages": ["ru_RU", "en_US"]
+      "installerLanguages": ["ru_RU", "en_US"],
+      "artifactName": "telesufler-${version}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "telesufler-${version}-portable.${ext}"
     },
     "publish": {
       "provider": "github",
