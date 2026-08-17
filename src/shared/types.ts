@@ -1,24 +1,16 @@
 export interface AppSettings {
-  // Скорость прокрутки в словах в минуту (профессиональная метрика темпа речи)
   wpm: number
   fontSize: number
   fontFamily: string
   lineHeight: number
-  // Горизонтальное зеркалирование (для отражающих стеклянных панелей / прайзеров)
   mirror: boolean
-  // Подсветка текущей строки у линии чтения
   highlightLine: boolean
-  // Тонкая линия-ориентир на экране суфлера
   showReadingLine: boolean
-  // Позиция линии чтения в % высоты окна суфлера (сверху)
   readingLinePos: number
-  // Пустое поле сверху в % высоты окна — текст исчезает там
   topMargin: number
-  // Пустое поле снизу в % высоты окна — текст появляется там
   bottomMargin: number
   textColor: string
   backgroundColor: string
-  // Поверх всех окон в оконном режиме суфлера
   alwaysOnTop: boolean
 }
 
@@ -38,18 +30,42 @@ export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: false
 }
 
-export interface PrompterState {
+export interface FormattedSegment {
   text: string
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  stress?: boolean
+  align?: 'left' | 'center' | 'right'
+}
+
+export function toSegments(text: unknown): FormattedSegment[] {
+  if (Array.isArray(text)) {
+    return text.map((s) => ({
+      text: String((s as FormattedSegment).text ?? ''),
+      bold: !!(s as FormattedSegment).bold,
+      italic: !!(s as FormattedSegment).italic,
+      underline: !!(s as FormattedSegment).underline,
+      stress: !!(s as FormattedSegment).stress,
+      align: (s as FormattedSegment).align ?? 'left'
+    }))
+  }
+  const raw = typeof text === 'string' ? text : ''
+  return raw ? [{ text: raw }] : []
+}
+
+export function segmentsToRaw(segments: FormattedSegment[]): string {
+  return segments.map((s) => s.text).join('')
+}
+
+export interface PrompterState {
+  text: string | FormattedSegment[]
   settings: AppSettings
   playing: boolean
-  // Текущая позиция скролла в px (прогресс)
   scrollPx: number
   maxScroll: number
-  // Открыто ли окно суфлера
   prompterOpen: boolean
-  // Режим открытия окна суфлера: во весь экран или в обычном окне
   prompterMode: 'fullscreen' | 'window'
-  // Последние координаты и размер окна суфлера в оконном режиме
   prompterWindowBounds?: { x: number; y: number; width: number; height: number }
 }
 
@@ -61,19 +77,21 @@ export interface DisplayInfo {
   scaleFactor: number
 }
 
-// Лимиты, общие для main (валидация/импорт) и рендера (подсказки)
 export const MAX_TEXT_LENGTH = 200_000
 export const MAX_IMPORT_BYTES = 25 * 1024 * 1024
 
 export interface ScrollReport {
   scrollPx: number
   maxScroll: number
-  // Ширина вьюпорта окна суфлера — нужна превью, чтобы считать переносы
-  // строк в реальном масштабе (без расхождения из-за масштабирования шрифта)
   viewportW: number
 }
 
 export type ImportResult = { ok: true; text: string } | { ok: false; error: string }
+
+export interface ViewportBounds {
+  w: number
+  h: number
+}
 
 export interface PrompterApi {
   getState: () => Promise<PrompterState>
@@ -83,7 +101,7 @@ export interface PrompterApi {
   openPrompter: (displayId: number, mode: 'fullscreen' | 'window') => void
   closePrompter: () => void
   importText: () => Promise<ImportResult>
-  // Отчёт позиции из окна суфлера (scale 1x supervisor и 1x prompter)
   reportScroll: (report: ScrollReport) => void
   getWindowKind: () => string
+  onPrompterViewport: (cb: (viewport: ViewportBounds) => void) => (() => void)
 }

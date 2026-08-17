@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
-import { DEFAULT_SETTINGS, type PrompterState, type DisplayInfo, type ScrollReport } from '@shared/types'
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
+import { DEFAULT_SETTINGS, toSegments, segmentsToRaw, type FormattedSegment, type PrompterState, type DisplayInfo, type ScrollReport } from '@shared/types'
 import { getApi } from '../api'
 import { PreviewPane } from './PreviewPane'
 
@@ -33,6 +33,7 @@ export function OperatorApp(): React.JSX.Element {
     prompterMode: 'fullscreen'
   })
   const [draft, setDraft] = useState('')
+  const [formatRanges, setFormatRanges] = useState<Array<{ start: number; end: number; bold?: boolean; italic?: boolean; underline?: boolean; stress?: boolean; align?: 'left' | 'center' | 'right' }>>([])
   const [displays, setDisplays] = useState<DisplayInfo[]>([])
   const [selectedDisplay, setSelectedDisplay] = useState<number | null>(null)
   const [scroll, setScroll] = useState<ScrollReport>({ scrollPx: 0, maxScroll: 0, viewportW: 0 })
@@ -52,7 +53,8 @@ export function OperatorApp(): React.JSX.Element {
   useEffect(() => {
     api.getState().then((s) => {
       setState(s)
-      setDraft(localStorage.getItem(DRAFT_KEY) ?? s.text)
+      const raw = typeof s.text === 'string' ? s.text : segmentsToRaw(Array.isArray(s.text) ? s.text : [])
+      setDraft(localStorage.getItem(DRAFT_KEY) ?? raw)
     })
     const off = api.onState((s) => {
       setState(s)
@@ -102,8 +104,67 @@ export function OperatorApp(): React.JSX.Element {
     [state.settings, patch]
   )
 
+  const applyFormat = useCallback((patch: Partial<{ bold?: boolean; italic?: boolean; underline?: boolean; stress?: boolean; align?: 'left' | 'center' | 'right' }>): void => {
+    const ta = textareaRef.current
+    if (!ta) return
+    const start = ta.selectionStart ?? 0
+    const end = ta.selectionEnd ?? 0
+    if (start === end) return
+    setFormatRanges((prev) => {
+      const next = [...prev]
+      const existingIdx = next.findIndex((r) => r.start === start && r.end === end)
+      if (existingIdx >= 0) {
+        const existing = next[existingIdx]
+        const merged = { ...existing, ...patch }
+        const isEmpty = !merged.bold && !merged.italic && !merged.underline && !merged.stress && !merged.align
+        if (isEmpty) {
+          next.splice(existingIdx, 1)
+        } else {
+          next[existingIdx] = merged
+        }
+      } else {
+        next.push({ start, end, ...patch })
+      }
+      return next
+    })
+  }, [])
+
+  const clearFormat = useCallback((): void => {
+    setFormatRanges([])
+  }, [])
+
+  const draftSegments = useMemo(() => {
+    if (formatRanges.length === 0) return toSegments(draft)
+    const points = new Set<number>()
+    for (const r of formatRanges) {
+      points.add(Math.max(0, Math.min(r.start, draft.length)))
+      points.add(Math.max(0, Math.min(r.end, draft.length)))
+    }
+    const sorted = Array.from(points).sort((a, b) => a - b)
+    const segments: FormattedSegment[] = []
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const s = sorted[i]
+      const e = sorted[i + 1]
+      if (s >= e) continue
+      const segText = draft.slice(s, e)
+      if (!segText) continue
+      const seg: FormattedSegment = { text: segText }
+      for (const r of formatRanges) {
+        if (r.start <= s && r.end >= e) {
+          if (r.bold) seg.bold = true
+          if (r.italic) seg.italic = true
+          if (r.underline) seg.underline = true
+          if (r.stress) seg.stress = true
+          if (r.align) seg.align = r.align
+        }
+      }
+      segments.push(seg)
+    }
+    return segments
+  }, [draft, formatRanges])
+
   // ------------------------------------------------------------------
-  const textIsChanged = draft !== state.text
+  const textIsChanged = draft !== (typeof state.text === 'string' ? state.text : segmentsToRaw(state.text))
   // Синхронизация из отчётов суфлера применима ТОЛЬКО пока суфлер открыт;
   // после закрытия окна свежих отчётов нет, и scroll держит устаревший
   // максимум — переключаемся на локальный режим.
@@ -118,9 +179,12 @@ export function OperatorApp(): React.JSX.Element {
   const estMinutes = state.settings.wpm > 0 ? words / state.settings.wpm : 0
 
   const applyText = useCallback((): void => {
-    if (draft === state.text) return
-    patch({ text: draft })
-  }, [draft, state.text, patch])
+    const textToApply = formatRanges.length > 0 ? draftSegments : draft
+    const current = typeof state.text === 'string' ? state.text : segmentsToRaw(state.text)
+    if (draft === current && formatRanges.length === 0) return
+    patch({ text: textToApply })
+    setFormatRanges([])
+  }, [draft, draftSegments, formatRanges, state.text, patch])
 
   const togglePlay = (): void => {
     patch({ playing: !state.playing })
@@ -241,12 +305,28 @@ export function OperatorApp(): React.JSX.Element {
             </div>
             <kbd title="Cmd/Ctrl+Enter">⌘⏎</kbd>
           </div>
+           <div className="formatting-toolbar">
+             <div className="fmt-group">
+               <button className="fmt-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => applyFormat({ align: 'left' })} title="По левому краю">⇤</button>
+               <button className="fmt-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => applyFormat({ align: 'center' })} title="По центру">⇔</button>
+               <button className="fmt-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => applyFormat({ align: 'right' })} title="По правому краю">⇥</button>
+             </div>
+             <div className="fmt-sep" />
+             <div className="fmt-group">
+               <button className="fmt-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => applyFormat({ bold: true })} title="Жирный (Cmd+B)"><b>B</b></button>
+               <button className="fmt-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => applyFormat({ italic: true })} title="Курсив (Cmd+I)"><i>I</i></button>
+               <button className="fmt-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => applyFormat({ underline: true })} title="Подчёркивание (Cmd+U)"><u>U</u></button>
+               <button className="fmt-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => applyFormat({ stress: true })} title="Ударение">У́</button>
+             </div>
+             <div className="fmt-sep" />
+             <button className="fmt-btn fmt-btn--danger" onMouseDown={(e) => e.preventDefault()} onClick={clearFormat} title="Очистить форматирование">✕</button>
+           </div>
           <textarea
             ref={textareaRef}
             className="script-input"
             placeholder="Вставьте текст сценария или нажмите «Импорт» — поддерживаются DOCX, PDF, RTF, TXT…"
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => { setDraft(e.target.value); setFormatRanges([]) }}
             spellCheck={false}
           />
           <div className="stats-row">
@@ -496,7 +576,7 @@ export function OperatorApp(): React.JSX.Element {
         </div>
       </aside>
       <main className="preview-zone">
-        <PreviewPane state={state} scroll={scroll} prompterOpen={state.prompterOpen} onSeek={seekTo} onLocalMaxScroll={setLocalMax} />
+        <PreviewPane state={state} scroll={scroll} prompterOpen={state.prompterOpen} onSeek={seekTo} onLocalMaxScroll={setLocalMax} segments={draftSegments} />
       </main>
       {toast && <div className="toast">{toast}</div>}
     </div>

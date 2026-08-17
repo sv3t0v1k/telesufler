@@ -27,6 +27,11 @@ const api = {
       ipcRenderer.removeListener('displays:changed', listener)
     }
   },
+  onPrompterViewport: (cb: (viewport: { w: number; h: number }) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, viewport: { w: number; h: number }): void => cb(viewport)
+    ipcRenderer.on('prompter:viewport', listener)
+    return () => ipcRenderer.removeListener('prompter:viewport', listener)
+  },
   listDisplays: (): Promise<DisplayInfo[]> => ipcRenderer.invoke('displays:list'),
   openPrompter: (displayId: number, mode: 'fullscreen' | 'window'): void => {
     ipcRenderer.send('prompter:open', displayId, mode)

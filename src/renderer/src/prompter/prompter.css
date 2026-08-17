@@ -21,8 +21,8 @@ body {
 
 .prompter-stage {
   position: relative;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
   background: #000;
 }
@@ -61,9 +61,8 @@ body {
   overflow: hidden;
 }
 
-/* Текущая строка у линии чтения — читается "свежими" глазами */
+/* Текущая строка у линии чтения — не увеличиваем жирность, только читаемость */
 .line.active {
-  font-weight: 700;
   opacity: 1;
 }
 
@@ -80,4 +79,32 @@ body {
   border-top: 2px solid rgba(255, 255, 255, 0.35);
   z-index: 10;
   pointer-events: none;
+}
+
+/* Форматирование текста */
+.fmt-bold {
+  font-weight: 700;
+}
+
+.fmt-italic {
+  font-style: italic;
+}
+
+.fmt-underline {
+  text-decoration: underline;
+}
+
+.fmt-stress {
+  color: #fbbf24;
+  font-size: 0.85em;
+  vertical-align: middle;
+}
+
+/* Выравнивание строк */
+.line.align-center {
+  text-align: center;
+}
+
+.line.align-right {
+  text-align: right;
 }

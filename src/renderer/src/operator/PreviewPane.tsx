@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { PrompterState, ScrollReport } from '@shared/types'
-import { breakLines } from '../lib/measure'
+import type { FormattedSegment, PrompterState, ScrollReport } from '@shared/types'
+import { breakLines, fmtClass, type LineInfo } from '../lib/measure'
 import {
   activeLineIndex,
   charAnchorAtLines,
@@ -21,15 +21,15 @@ export function PreviewPane({
   scroll,
   prompterOpen,
   onSeek,
-  onLocalMaxScroll
+  onLocalMaxScroll,
+  segments
 }: {
   state: PrompterState
   scroll: ScrollReport
   prompterOpen: boolean
   onSeek: (scrollPx: number) => void
-  // Максимум скролла в px СУФЛЕРА, оценённый локально (нужен оператору,
-  // пока суфлер закрыт и отчётов нет)
   onLocalMaxScroll: (maxScrollPrompterPx: number) => void
+  segments: FormattedSegment[]
 }) {
   const boxRef = useRef<HTMLDivElement>(null)
   const [box, setBox] = useState({ w: 0, h: 0 })
@@ -69,7 +69,7 @@ export function PreviewPane({
     if (scroll.viewportW > 0) setPrompterW(scroll.viewportW)
   }, [scroll.viewportW])
 
-  const { settings, text } = state
+  const { settings } = state
 
   // Экран превью: 16:9 внутри доступного пространства
   let sw = box.w
@@ -80,14 +80,11 @@ export function PreviewPane({
   }
 
   const winW = prompterW ?? sw / PREVIEW_SCALE_FALLBACK
-  // Масштаб превью относительно окна суфлера (точный, когда суфлер открыт)
   const scale = prompterW ? sw / prompterW : PREVIEW_SCALE_FALLBACK
 
-  // Переносы строк считаем в РЕАЛЬНОМ масштабе суфлера (тот же fontSize и
-  // textWidth) — разбивка совпадает с окном суфлера до пикселя.
   const lines = useMemo(
-    () => breakLines(text, settings.fontSize, settings.fontFamily, textWidthForWindow(winW)),
-    [text, settings.fontSize, settings.fontFamily, winW]
+    () => breakLines(segments, settings.fontSize, settings.fontFamily, textWidthForWindow(winW)),
+    [segments, settings.fontSize, settings.fontFamily, winW]
   )
 
   const lineH = settings.fontSize * settings.lineHeight * scale
@@ -140,7 +137,7 @@ export function PreviewPane({
     settings.bottomMargin
   ].join('|')
   const prevKeyRef = useRef(geomKey)
-  const snapRef = useRef<{ lines: string[]; lineH: number; readingY: number; bottomStart: number } | null>(null)
+  const snapRef = useRef<{ lines: LineInfo[]; lineH: number; readingY: number; bottomStart: number } | null>(null)
   // Эффект декларирован РАНЬШЕ, чем обновление snapRef, поэтому в момент
   // запуска snapRef содержит геометрию ПРЕДЫДУЩЕГО рендера — то, что нужно.
   useEffect(() => {
@@ -210,7 +207,7 @@ export function PreviewPane({
 
   return (
     <div ref={boxRef} className="preview">
-      {text.trim() === '' ? (
+      {segments.every(s => !s.text.trim()) ? (
         <div className="preview-empty">Примените текст — здесь появится превью суфлера</div>
       ) : (
         <div
@@ -237,12 +234,12 @@ export function PreviewPane({
           >
             {Array.from({ length: range.last - range.first + 1 }, (_, o) => {
               const i = range.first + o
-              const lineText = lines[i]
-              const isEmpty = lineText.length === 0
+              const line = lines[i]
+              const isEmpty = line.text.length === 0
               return (
                 <div
                   key={i}
-                  className={i === idx ? 'preview-line active' : 'preview-line'}
+                  className={[i === idx ? 'preview-line active' : 'preview-line', line.align !== 'left' ? `align-${line.align}` : ''].join(' ')}
                   style={{
                     top: i * lineH,
                     height: lineH,
@@ -253,7 +250,14 @@ export function PreviewPane({
                   }}
                   data-empty={isEmpty}
                 >
-                  {isEmpty ? '\u00A0' : lineText}
+                  {isEmpty ? '\u00A0' : line.words.map((w, wi) => {
+                    const seg = segments[w.segIndex]
+                    return (
+                      <span key={wi} className={fmtClass(seg)}>
+                        {w.word}{' '}
+                      </span>
+                    )
+                  })}
                 </div>
               )
             })}

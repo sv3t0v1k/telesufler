@@ -175,6 +175,8 @@ function sanitizePatch(patch: unknown, baseSettings: PrompterState['settings'] =
   const out: Partial<PrompterState> = {}
   if (typeof p.text === 'string') {
     out.text = p.text.slice(0, MAX_TEXT_LENGTH)
+  } else if (Array.isArray(p.text)) {
+    out.text = p.text.slice(0, MAX_TEXT_LENGTH)
   }
   if (typeof p.playing === 'boolean') out.playing = p.playing
   if (typeof p.scrollPx === 'number' && Number.isFinite(p.scrollPx)) {
@@ -252,6 +254,16 @@ function createOperatorWindow(): void {
   })
 }
 
+function sendPrompterViewport(win: BrowserWindow): void {
+  if (win.isDestroyed()) return
+  try {
+    const b = win.getContentBounds()
+    win.webContents.send('prompter:viewport', { w: b.width, h: b.height })
+  } catch {
+    // окно может быть в процессе закрытия
+  }
+}
+
 function createPrompterWindow(displayId: number | null, mode: 'fullscreen' | 'window'): void {
   const displays = screen.getAllDisplays()
   const display =
@@ -313,7 +325,7 @@ function createPrompterWindow(displayId: number | null, mode: 'fullscreen' | 'wi
       } catch { /* окно может быть уже невалидно */ }
     })
   } else {
-    const { x, y, width, height } = display.workArea
+    const { x, y, width, height } = display.bounds
     win = new BrowserWindow({
       x, y, width, height,
       frame: false,
@@ -336,11 +348,22 @@ function createPrompterWindow(displayId: number | null, mode: 'fullscreen' | 'wi
     })
     win.setAlwaysOnTop(true, 'screen-saver')
     win.setMenu(null)
+    if (process.platform === 'darwin') {
+      win.setSimpleFullScreen(true)
+    }
   }
 
   prompterWindow = win
   hardenWindow(win)
   loadRenderer(win, 'prompter')
+
+  // Отправляем актуальные content bounds в рендерер после загрузки
+  // и при любом изменении размера/полноэкранного состояния.
+  const syncViewport = (): void => sendPrompterViewport(win)
+  win.webContents.on('did-finish-load', syncViewport)
+  win.on('resize', syncViewport)
+  win.on('enter-full-screen', syncViewport)
+  win.on('leave-full-screen', syncViewport)
 
   win.on('closed', () => {
     if (prompterWindow === win) {
@@ -496,7 +519,7 @@ function registerIpc(): void {
     // Отчёт идёт только в операторское окно (прогресс-бар), НЕ в общее состояние:
     // иначе эхо-цикл дёргал бы позицию при каждом тике движка.
     if (report && typeof report === 'object') {
-      operatorWindow?.webContents.send('scroll-report', {
+      operatorWindow?.webContents?.send('scroll-report', {
         scrollPx: Number.isFinite(report.scrollPx) ? report.scrollPx : 0,
         maxScroll: Number.isFinite(report.maxScroll) ? report.maxScroll : 0,
         viewportW: Number.isFinite(report.viewportW) ? report.viewportW : 0

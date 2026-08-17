@@ -75,6 +75,7 @@ function buildFallback() {
       }
     },
     onDisplaysChanged: (): (() => void) => () => undefined,
+    onPrompterViewport: (): (() => void) => () => undefined,
     listDisplays: (): Promise<DisplayInfo[]> =>
       Promise.resolve([
         { id: 1, label: 'Основной', primary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 }

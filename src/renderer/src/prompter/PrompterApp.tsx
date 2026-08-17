@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { DEFAULT_SETTINGS, type PrompterState } from '@shared/types'
+import { DEFAULT_SETTINGS, toSegments, type FormattedSegment, type PrompterState } from '@shared/types'
 import { getApi } from '../api'
-import { breakLines, measureWordPx } from '../lib/measure'
+import { breakLines, fmtClass, measureWordPx, type LineInfo } from '../lib/measure'
 import {
   activeLineIndex,
   charAnchorAtLines,
@@ -25,6 +25,9 @@ export function PrompterApp(): React.JSX.Element {
     prompterMode: 'fullscreen'
   })
   const [viewport, setViewport] = useState({ w: window.innerWidth, h: window.innerHeight })
+  const viewportRef = useRef(viewport)
+  viewportRef.current = viewport
+  const stageRef = useRef<HTMLDivElement>(null)
   const [visibleRange, setVisibleRange] = useState({ first: 0, last: 0 })
   const [activeIdx, setActiveIdx] = useState(-1)
 
@@ -45,7 +48,7 @@ export function PrompterApp(): React.JSX.Element {
   // Снапшот геометрии прошлого кадра — для символьного якоря при смене
   // раскладки (fontSize/lineHeight/поля/ширина): строки переносятся заново,
   // поэтому пиксельная позиция должна быть пересчитана по тому же фрагменту.
-  const prevGeomRef = useRef<{ lines: string[]; lineH: number; readingY: number; bottomStart: number } | null>(null)
+  const prevGeomRef = useRef<{ lines: LineInfo[]; lineH: number; readingY: number; bottomStart: number } | null>(null)
 
   const stateRef = useRef(state)
   stateRef.current = state
@@ -68,12 +71,31 @@ export function PrompterApp(): React.JSX.Element {
   useEffect(() => {
     api.getState().then(setState)
     const off = api.onState(setState)
-    const onResize = (): void => setViewport({ w: window.innerWidth, h: window.innerHeight })
-    window.addEventListener('resize', onResize)
-    document.fonts?.ready.then(() => setViewport((v) => ({ ...v })))
+
+    // Основной источник ширины: content bounds от main-процесса через IPC.
+    // win.getContentBounds() возвращает именно размер client area (web contents),
+    // без рамок и chrome — это надёжнее, чем window.innerWidth / getBoundingClientRect / visualViewport.
+    const offViewport = api.onPrompterViewport(({ w, h }) => {
+      setViewport({ w, h })
+    })
+
+    // Fallback для dev-режима: ResizeObserver на сцене.
+    const syncFromStage = (): void => {
+      const el = stageRef.current
+      if (el) {
+        const rect = el.getBoundingClientRect()
+        setViewport({ w: rect.width, h: rect.height })
+      }
+    }
+    const ro = new ResizeObserver(syncFromStage)
+    const el0 = stageRef.current
+    if (el0) ro.observe(el0)
+    document.fonts?.ready.then(syncFromStage)
+
     return () => {
       off()
-      window.removeEventListener('resize', onResize)
+      offViewport()
+      ro.disconnect()
     }
   }, [])
 
@@ -83,7 +105,7 @@ export function PrompterApp(): React.JSX.Element {
   // позиции не пишутся в state.scrollPx, поэтому автостоп (playing:false) не
   // должен сбрасывать позицию в 0.
   const appliedScrollRef = useRef<number | null>(null)
-  const appliedTextRef = useRef<string | null>(null)
+  const appliedTextRef = useRef<string | FormattedSegment[] | null>(null)
   // Будильник: geometryKey добирает fontSize/lineHeight/поля/размер окна — даже
   // на паузе движок проснётся и пересчитает transform/активную строку/диапазон.
   useEffect(() => {
@@ -101,16 +123,17 @@ export function PrompterApp(): React.JSX.Element {
   const lineH = settings.fontSize * settings.lineHeight
   lineHRef.current = lineH
 
+  const segments = useMemo(() => toSegments(text), [text])
   const lines = useMemo(
-    () => breakLines(text, settings.fontSize, settings.fontFamily, textWidthForWindow(viewport.w)),
-    [text, settings.fontSize, settings.fontFamily, viewport.w]
+    () => breakLines(segments, settings.fontSize, settings.fontFamily, textWidthForWindow(viewport.w)),
+    [segments, settings.fontSize, settings.fontFamily, viewport.w]
   )
   const linesRef = useRef(lines)
   linesRef.current = lines
 
   const pxPerSec = useMemo(
-    () => (settings.wpm / 60) * measureWordPx(lines, settings.fontSize, settings.fontFamily),
-    [lines, settings.fontSize, settings.fontFamily, settings.wpm]
+    () => (settings.wpm / 60) * measureWordPx(segments, settings.fontSize, settings.fontFamily),
+    [segments, settings.fontSize, settings.fontFamily, settings.wpm]
   )
   pxPerSecRef.current = pxPerSec
 
@@ -134,7 +157,7 @@ export function PrompterApp(): React.JSX.Element {
     api.reportScroll({
       scrollPx: Math.round(stateRef.current.scrollPx),
       maxScroll: Math.round(maxScroll),
-      viewportW: Math.round(window.innerWidth)
+      viewportW: Math.round(viewport.w)
     })
   }, [maxScroll])
 
@@ -170,7 +193,7 @@ export function PrompterApp(): React.JSX.Element {
         api.reportScroll({
           scrollPx: Math.round(pos),
           maxScroll: Math.round(maxScrollRef.current),
-          viewportW: Math.round(window.innerWidth)
+          viewportW: Math.round(viewportRef.current.w)
         })
       }
 
@@ -192,11 +215,11 @@ export function PrompterApp(): React.JSX.Element {
           const anchor = charAnchorAtLines(prev.lines, prev.lineH, prev.readingY, prev.bottomStart, pos)
           pos = scrollPosForAnchor(anchor, geom.lines, geom.lineH, geom.readingY, geom.bottomStart, maxScrollRef.current)
           lastReport = 0
-          api.reportScroll({
-            scrollPx: Math.round(pos),
-            maxScroll: Math.round(maxScrollRef.current),
-            viewportW: Math.round(window.innerWidth)
-          })
+        api.reportScroll({
+          scrollPx: Math.round(pos),
+          maxScroll: Math.round(maxScrollRef.current),
+          viewportW: Math.round(viewportRef.current.w)
+        })
         }
         prevGeomRef.current = geom
       }
@@ -228,7 +251,7 @@ export function PrompterApp(): React.JSX.Element {
         api.reportScroll({
           scrollPx: Math.round(pos),
           maxScroll: Math.round(maxScrollRef.current),
-          viewportW: Math.round(window.innerWidth)
+          viewportW: Math.round(viewportRef.current.w)
         })
       }
 
@@ -313,17 +336,18 @@ export function PrompterApp(): React.JSX.Element {
   // ------------------------------------------------------------------
   // Видимые строки. visibleRange может быть устаревшим на один кадр после резкой
   // смены шрифта (число строк переноса изменилось) — пропускаем вышедшие за пределы.
-  const visibleItems: { i: number; text: string }[] = []
+  const visibleItems: { i: number; line: LineInfo }[] = []
   for (let i = visibleRange.first; i <= visibleRange.last; i++) {
     const t = lines[i]
     if (t === undefined) continue
-    visibleItems.push({ i, text: t })
+    visibleItems.push({ i, line: t })
   }
 
   const highlightBg = settings.highlightLine ? highlightBackground(settings.backgroundColor) : undefined
 
   return (
     <div
+      ref={stageRef}
       className="prompter-stage"
       style={{ background: settings.backgroundColor, cursor: 'none' }}
       onClick={togglePlay}
@@ -339,13 +363,13 @@ export function PrompterApp(): React.JSX.Element {
       />
       <div className="prompter-content" style={{ height: totalH + topGapPx + bottomGapPx }}>
         <div ref={contentRef} className="prompter-lines">
-          {visibleItems.map(({ i, text: lineText }) => {
-            const isEmpty = lineText.length === 0
+          {visibleItems.map(({ i, line }) => {
+            const isEmpty = line.text.length === 0
             return (
               <div
                 key={i}
                 id={`line-${i}`}
-                className={i === activeIdx ? 'line active' : 'line'}
+                className={[i === activeIdx ? 'line active' : 'line', line.align !== 'left' ? `align-${line.align}` : ''].join(' ')}
                 style={{
                   top: i * lineH,
                   height: lineH,
@@ -358,7 +382,14 @@ export function PrompterApp(): React.JSX.Element {
                 }}
                 data-empty={isEmpty}
               >
-                {isEmpty ? '\u00A0' : lineText}
+                {isEmpty ? '\u00A0' : line.words.map((w, wi) => {
+                  const seg = segments[w.segIndex]
+                  return (
+                    <span key={wi} className={fmtClass(seg)}>
+                      {w.word}{' '}
+                    </span>
+                  )
+                })}
               </div>
             )
           })}

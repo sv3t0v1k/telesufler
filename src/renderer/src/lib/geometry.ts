@@ -81,7 +81,7 @@ export function highlightBackground(bgColor: string): string {
 // же фрагмент (например, при изменении размера текста оператором).
 // ---------------------------------------------------------------------------
 export function charAnchorAtLines(
-  lines: string[],
+  lines: Array<{ text: string }>,
   lineH: number,
   readingY: number,
   bottomStart: number,
@@ -90,17 +90,16 @@ export function charAnchorAtLines(
   if (lines.length === 0) return 0
   const idx = activeLineIndex(readingY, bottomStart, pos, lineH, lines.length)
   let start = 0
-  for (let i = 0; i < idx; i++) start += lines[i].length + 1
-  const lineLen = lines[idx].length
+  for (let i = 0; i < idx; i++) start += lines[i].text.length + 1
+  const lineLen = lines[idx].text.length
   const yLine = bottomStart - pos + idx * lineH
   const frac = lineLen > 0 ? clamp((readingY - yLine) / lineH, 0, 1) : 0
   return start + frac * lineLen
 }
 
-// Обратная операция: позиция, при которой фрагмент anchor ложится на линию чтения.
 export function scrollPosForAnchor(
   anchor: number,
-  lines: string[],
+  lines: Array<{ text: string }>,
   lineH: number,
   readingY: number,
   bottomStart: number,
@@ -109,11 +108,11 @@ export function scrollPosForAnchor(
   if (lines.length === 0) return 0
   let acc = 0
   let i = 0
-  while (i < lines.length - 1 && acc + lines[i].length < anchor) {
-    acc += lines[i].length + 1
+  while (i < lines.length - 1 && acc + lines[i].text.length < anchor) {
+    acc += lines[i].text.length + 1
     i++
   }
-  const lineLen = lines[i].length || 1
+  const lineLen = lines[i].text.length || 1
   const frac = clamp((anchor - acc) / lineLen, 0, 1)
   return clamp(bottomStart - readingY + (i + frac) * lineH, 0, maxScroll)
 }
