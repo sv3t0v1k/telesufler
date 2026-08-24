@@ -21,6 +21,24 @@ const THEME_OPTIONS = [
 
 const DRAFT_KEY = 'telesufler:draft'
 
+type PresetName = 'top' | 'center' | 'bottom'
+
+const PRESETS: Record<PresetName, { readingLinePos: number; topMargin: number; bottomMargin: number }> = {
+  top: { readingLinePos: 30, topMargin: 5, bottomMargin: 40 },
+  center: { readingLinePos: 50, topMargin: 15, bottomMargin: 15 },
+  bottom: { readingLinePos: 70, topMargin: 35, bottomMargin: 5 }
+}
+
+function ScreenZoneScheme({ readingLinePos, topMargin, bottomMargin }: { readingLinePos: number; topMargin: number; bottomMargin: number }): React.JSX.Element {
+  return (
+    <div className="mini-scheme">
+      <div className="mini-scheme__zone mini-scheme__zone--top" style={{ height: `${topMargin}%` }} />
+      <div className="mini-scheme__line" style={{ top: `${readingLinePos}%` }} />
+      <div className="mini-scheme__zone mini-scheme__zone--bottom" style={{ height: `${bottomMargin}%` }} />
+    </div>
+  )
+}
+
 export function OperatorApp(): React.JSX.Element {
   const api = getApi()
   const [state, setState] = useState<PrompterState>({
@@ -43,6 +61,7 @@ export function OperatorApp(): React.JSX.Element {
   const [toast, setToast] = useState<string | null>(null)
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const [activePreset, setActivePreset] = useState<PresetName | null>(null)
 
   const showToast = useCallback((message: string): void => {
     setToast(message)
@@ -438,6 +457,43 @@ export function OperatorApp(): React.JSX.Element {
           <div className="section-head">
             <h2>Зона экрана</h2>
           </div>
+          <div className="preset-group">
+            <button
+              type="button"
+              className={`preset-btn ${activePreset === 'top' ? 'active' : ''}`}
+              onClick={() => {
+                patchSettings(PRESETS.top)
+                setActivePreset('top')
+              }}
+            >
+              Строка сверху
+            </button>
+            <button
+              type="button"
+              className={`preset-btn ${activePreset === 'center' ? 'active' : ''}`}
+              onClick={() => {
+                patchSettings(PRESETS.center)
+                setActivePreset('center')
+              }}
+            >
+              По центру
+            </button>
+            <button
+              type="button"
+              className={`preset-btn ${activePreset === 'bottom' ? 'active' : ''}`}
+              onClick={() => {
+                patchSettings(PRESETS.bottom)
+                setActivePreset('bottom')
+              }}
+            >
+              Строка снизу
+            </button>
+          </div>
+          <ScreenZoneScheme
+            readingLinePos={state.settings.readingLinePos}
+            topMargin={state.settings.topMargin}
+            bottomMargin={state.settings.bottomMargin}
+          />
           <label className="field">
             <span>Позиция строки <small>{state.settings.readingLinePos}%</small></span>
             <input
@@ -445,7 +501,10 @@ export function OperatorApp(): React.JSX.Element {
               min={20}
               max={90}
               value={state.settings.readingLinePos}
-              onChange={(e) => patchSettings({ readingLinePos: Number(e.target.value) })}
+              onChange={(e) => {
+                patchSettings({ readingLinePos: Number(e.target.value) })
+                setActivePreset(null)
+              }}
             />
           </label>
           <label className="field">
@@ -455,7 +514,10 @@ export function OperatorApp(): React.JSX.Element {
               min={0}
               max={40}
               value={state.settings.topMargin}
-              onChange={(e) => patchSettings({ topMargin: Number(e.target.value) })}
+              onChange={(e) => {
+                patchSettings({ topMargin: Number(e.target.value) })
+                setActivePreset(null)
+              }}
             />
           </label>
           <label className="field">
@@ -465,7 +527,10 @@ export function OperatorApp(): React.JSX.Element {
               min={0}
               max={60}
               value={state.settings.bottomMargin}
-              onChange={(e) => patchSettings({ bottomMargin: Number(e.target.value) })}
+              onChange={(e) => {
+                patchSettings({ bottomMargin: Number(e.target.value) })
+                setActivePreset(null)
+              }}
             />
           </label>
         </div>

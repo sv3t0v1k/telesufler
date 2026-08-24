@@ -533,7 +533,79 @@ input[type='range'] {
   color: #f87171;
 }
 
-/* Форматирование текста в превью */
+/* ---------- Пресеты зоны экрана ---------- */
+
+.preset-group {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.preset-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    transform 0.05s;
+}
+
+.preset-btn:hover:not(:disabled) {
+  background: #262c37;
+}
+
+.preset-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.preset-btn.active {
+  background: var(--accent-strong);
+  border-color: var(--accent-2);
+  color: #fff;
+}
+
+.mini-scheme {
+  position: relative;
+  width: 100%;
+  height: 40px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.mini-scheme__zone {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: rgba(58, 107, 216, 0.18);
+}
+
+.mini-scheme__zone--top {
+  top: 0;
+}
+
+.mini-scheme__zone--bottom {
+  bottom: 0;
+}
+
+.mini-scheme__line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--accent);
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* ---------- Форматирование текста ---------- */
 .fmt-bold {
   font-weight: 700;
 }
