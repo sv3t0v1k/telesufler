@@ -452,6 +452,8 @@ input[type='range'] {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
   z-index: 100;
   animation: toast-in 0.18s ease;
+  user-select: text;
+  cursor: text;
 }
 
 @keyframes toast-in {

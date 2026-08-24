@@ -1,7 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { DEFAULT_SETTINGS, toSegments, type FormattedSegment, type PrompterState } from '@shared/types'
-import { getApi } from '../api'
-import { breakLines, fmtClass, measureWordPx, type LineInfo } from '../lib/measure'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DEFAULT_SETTINGS,
+  toSegments,
+  type FormattedSegment,
+  type PrompterState,
+} from '@shared/types';
+import { getApi } from '../api';
+import { breakLines, fmtClass, measureWordPx, type LineInfo } from '../lib/measure';
 import {
   activeLineIndex,
   charAnchorAtLines,
@@ -10,11 +15,11 @@ import {
   highlightBackground,
   scrollPosForAnchor,
   textWidthForWindow,
-  visibleLineRange
-} from '../lib/geometry'
+  visibleLineRange,
+} from '../lib/geometry';
 
 export function PrompterApp(): React.JSX.Element {
-  const api = getApi()
+  const api = getApi();
   const [state, setState] = useState<PrompterState>({
     text: '',
     settings: { ...DEFAULT_SETTINGS },
@@ -22,37 +27,42 @@ export function PrompterApp(): React.JSX.Element {
     scrollPx: 0,
     maxScroll: 0,
     prompterOpen: true,
-    prompterMode: 'fullscreen'
-  })
-  const [viewport, setViewport] = useState({ w: window.innerWidth, h: window.innerHeight })
-  const viewportRef = useRef(viewport)
-  viewportRef.current = viewport
-  const stageRef = useRef<HTMLDivElement>(null)
-  const [visibleRange, setVisibleRange] = useState({ first: 0, last: 0 })
-  const [activeIdx, setActiveIdx] = useState(-1)
+    prompterMode: 'fullscreen',
+  });
+  const [viewport, setViewport] = useState({ w: window.innerWidth, h: window.innerHeight });
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [visibleRange, setVisibleRange] = useState({ first: 0, last: 0 });
+  const [activeIdx, setActiveIdx] = useState(-1);
 
-  const contentRef = useRef<HTMLDivElement>(null)
-  const jumpRef = useRef<number | null>(null)
-  const wakeRef = useRef<(() => void) | null>(null)
-  const activeIdxRef = useRef(-1)
+  const contentRef = useRef<HTMLDivElement>(null);
+  const jumpRef = useRef<number | null>(null);
+  const wakeRef = useRef<(() => void) | null>(null);
+  const activeIdxRef = useRef(-1);
 
-  const pxPerSecRef = useRef(0)
-  const maxScrollRef = useRef(0)
-  const bottomStartRef = useRef(0)
-  const readingYRef = useRef(0)
-  const lineHRef = useRef(0)
-  const topGapRef = useRef(0)
-  const mirrorRef = useRef(false)
-  const visibleRangeRef = useRef({ first: 0, last: 0 })
-  const rlDraggingRef = useRef(false)
+  const pxPerSecRef = useRef(0);
+  const maxScrollRef = useRef(0);
+  const bottomStartRef = useRef(0);
+  const readingYRef = useRef(0);
+  const lineHRef = useRef(0);
+  const topGapRef = useRef(0);
+  const mirrorRef = useRef(false);
+  const visibleRangeRef = useRef({ first: 0, last: 0 });
+  const rlDraggingRef = useRef(false);
 
   // Снапшот геометрии прошлого кадра — для символьного якоря при смене
   // раскладки (fontSize/lineHeight/поля/ширина): строки переносятся заново,
   // поэтому пиксельная позиция должна быть пересчитана по тому же фрагменту.
-  const prevGeomRef = useRef<{ lines: LineInfo[]; lineH: number; readingY: number; bottomStart: number } | null>(null)
+  const prevGeomRef = useRef<{
+    lines: LineInfo[];
+    lineH: number;
+    readingY: number;
+    bottomStart: number;
+  } | null>(null);
 
-  const stateRef = useRef(state)
-  stateRef.current = state
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
   // Всё, что влияет на раскладку строк и их экранные координаты. При изменении
   // движок нужно разбудить: строки в React-рендере пересчитываются мгновенно,
@@ -65,91 +75,92 @@ export function PrompterApp(): React.JSX.Element {
     state.settings.topMargin,
     state.settings.bottomMargin,
     viewport.w,
-    viewport.h
-  ].join('|')
+    viewport.h,
+  ].join('|');
 
   // ------------------------------------------------------------------
   useEffect(() => {
-    api.getState().then(setState)
-    const off = api.onState(setState)
+    api.getState().then(setState);
+    const off = api.onState(setState);
 
     // Основной источник ширины: content bounds от main-процесса через IPC.
     // win.getContentBounds() возвращает именно размер client area (web contents),
     // без рамок и chrome — это надёжнее, чем window.innerWidth / getBoundingClientRect / visualViewport.
     const offViewport = api.onPrompterViewport(({ w, h }) => {
-      setViewport({ w, h })
-    })
+      setViewport({ w, h });
+    });
 
     // Fallback для dev-режима: ResizeObserver на сцене.
     const syncFromStage = (): void => {
-      const el = stageRef.current
+      const el = stageRef.current;
       if (el) {
-        const rect = el.getBoundingClientRect()
-        setViewport({ w: rect.width, h: rect.height })
+        const rect = el.getBoundingClientRect();
+        setViewport({ w: rect.width, h: rect.height });
       }
-    }
-    const ro = new ResizeObserver(syncFromStage)
-    const el0 = stageRef.current
-    if (el0) ro.observe(el0)
-    document.fonts?.ready.then(syncFromStage)
+    };
+    const ro = new ResizeObserver(syncFromStage);
+    const el0 = stageRef.current;
+    if (el0) ro.observe(el0);
+    document.fonts?.ready.then(syncFromStage);
 
     return () => {
-      off()
-      offViewport()
-      ro.disconnect()
-    }
-  }, [])
+      off();
+      offViewport();
+      ro.disconnect();
+    };
+  }, []);
 
   // Внешняя перемотка (слайдер / стоп из операторского окна) и пробуждение
   // движка: прыжок обрабатывается в rAF-цикле, поэтому если он остановлен —
   // его нужно разбудить. Важно: НЕ прыгать при смене only playing — отчёты
   // позиции не пишутся в state.scrollPx, поэтому автостоп (playing:false) не
   // должен сбрасывать позицию в 0.
-  const appliedScrollRef = useRef<number | null>(null)
-  const appliedTextRef = useRef<string | FormattedSegment[] | null>(null)
+  const appliedScrollRef = useRef<number | null>(null);
+  const appliedTextRef = useRef<string | FormattedSegment[] | null>(null);
   // Будильник: geometryKey добирает fontSize/lineHeight/поля/размер окна — даже
   // на паузе движок проснётся и пересчитает transform/активную строку/диапазон.
   useEffect(() => {
     if (appliedScrollRef.current !== state.scrollPx || appliedTextRef.current !== state.text) {
-      appliedScrollRef.current = state.scrollPx
-      appliedTextRef.current = state.text
-      jumpRef.current = state.scrollPx
+      appliedScrollRef.current = state.scrollPx;
+      appliedTextRef.current = state.text;
+      jumpRef.current = state.scrollPx;
     }
-    wakeRef.current?.()
+    wakeRef.current?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.scrollPx, state.text, state.playing, geometryKey])
+  }, [state.scrollPx, state.text, state.playing, geometryKey]);
 
   // ------------------------------------------------------------------
-  const { settings, text } = state
-  const lineH = settings.fontSize * settings.lineHeight
-  lineHRef.current = lineH
+  const { settings, text } = state;
+  const lineH = settings.fontSize * settings.lineHeight;
+  lineHRef.current = lineH;
 
-  const segments = useMemo(() => toSegments(text), [text])
+  const segments = useMemo(() => toSegments(text), [text]);
   const lines = useMemo(
-    () => breakLines(segments, settings.fontSize, settings.fontFamily, textWidthForWindow(viewport.w)),
-    [segments, settings.fontSize, settings.fontFamily, viewport.w]
-  )
-  const linesRef = useRef(lines)
-  linesRef.current = lines
+    () =>
+      breakLines(segments, settings.fontSize, settings.fontFamily, textWidthForWindow(viewport.w)),
+    [segments, settings.fontSize, settings.fontFamily, viewport.w],
+  );
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
 
   const pxPerSec = useMemo(
     () => (settings.wpm / 60) * measureWordPx(segments, settings.fontSize, settings.fontFamily),
-    [segments, settings.fontSize, settings.fontFamily, settings.wpm]
-  )
-  pxPerSecRef.current = pxPerSec
+    [segments, settings.fontSize, settings.fontFamily, settings.wpm],
+  );
+  pxPerSecRef.current = pxPerSec;
 
-  const totalH = lines.length * lineH
-  const topGapPx = (viewport.h * settings.topMargin) / 100
-  const bottomGapPx = (viewport.h * settings.bottomMargin) / 100
-  const bottomStart = viewport.h - bottomGapPx
-  const readingY = (viewport.h * settings.readingLinePos) / 100
+  const totalH = lines.length * lineH;
+  const topGapPx = (viewport.h * settings.topMargin) / 100;
+  const bottomGapPx = (viewport.h * settings.bottomMargin) / 100;
+  const bottomStart = viewport.h - bottomGapPx;
+  const readingY = (viewport.h * settings.readingLinePos) / 100;
 
-  const maxScroll = computeMaxScroll(totalH, bottomStart, topGapPx, lineH)
-  maxScrollRef.current = maxScroll
-  bottomStartRef.current = bottomStart
-  readingYRef.current = readingY
-  topGapRef.current = topGapPx
-  mirrorRef.current = settings.mirror
+  const maxScroll = computeMaxScroll(totalH, bottomStart, topGapPx, lineH);
+  maxScrollRef.current = maxScroll;
+  bottomStartRef.current = bottomStart;
+  readingYRef.current = readingY;
+  topGapRef.current = topGapPx;
+  mirrorRef.current = settings.mirror;
 
   // Сообщаем оператору позицию при каждом изменении геометрии (текст, шрифт,
   // размер окна) и при старте — чтобы слайдер и превью знали maxScroll сразу,
@@ -158,44 +169,44 @@ export function PrompterApp(): React.JSX.Element {
     api.reportScroll({
       scrollPx: Math.round(stateRef.current.scrollPx),
       maxScroll: Math.round(maxScroll),
-      viewportW: Math.round(viewport.w)
-    })
-  }, [maxScroll])
+      viewportW: Math.round(viewport.w),
+    });
+  }, [maxScroll]);
 
   // ------------------------------------------------------------------
   // Движок: rAF, плавное ускорение/торможение, GPU-трансформация.
   // Цикл работает ТОЛЬКО пока есть движение (играет, разгон/торможение или
   // отложенный прыжок) — в покое rAF не крутится.
   useEffect(() => {
-    let raf = 0
-    let running = false
-    let pos = stateRef.current.scrollPx
-    let speed = 0
-    let last = performance.now()
-    let lastReport = 0
-    const el = contentRef.current
+    let raf = 0;
+    let running = false;
+    let pos = stateRef.current.scrollPx;
+    let speed = 0;
+    let last = performance.now();
+    let lastReport = 0;
+    const el = contentRef.current;
 
     const frame = (now: number): void => {
-      const dt = Math.min((now - last) / 1000, 0.05)
-      last = now
-      const s = stateRef.current
-      const target = s.playing ? pxPerSecRef.current : 0
+      const dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+      const s = stateRef.current;
+      const target = s.playing ? pxPerSecRef.current : 0;
 
       // Плавное ускорение и торможение (профессиональный "плавный старт")
-      const k = 1 - Math.exp(-dt * 6)
-      speed += (target - speed) * k
-      if (!s.playing && Math.abs(speed) < 0.05) speed = 0
+      const k = 1 - Math.exp(-dt * 6);
+      speed += (target - speed) * k;
+      if (!s.playing && Math.abs(speed) < 0.05) speed = 0;
 
       if (jumpRef.current !== null) {
-        pos = clamp(jumpRef.current, 0, maxScrollRef.current)
-        jumpRef.current = null
-        speed = 0
-        lastReport = 0 // прыжок мгновенный — форсируем отчёт позиции
+        pos = clamp(jumpRef.current, 0, maxScrollRef.current);
+        jumpRef.current = null;
+        speed = 0;
+        lastReport = 0; // прыжок мгновенный — форсируем отчёт позиции
         api.reportScroll({
           scrollPx: Math.round(pos),
           maxScroll: Math.round(maxScrollRef.current),
-          viewportW: Math.round(viewportRef.current.w)
-        })
+          viewportW: Math.round(viewportRef.current.w),
+        });
       }
 
       // Смена раскладки (шрифт/поля/ширина/текст): строки переносились заново.
@@ -206,54 +217,77 @@ export function PrompterApp(): React.JSX.Element {
         lines: linesRef.current,
         lineH: lineHRef.current,
         readingY: readingYRef.current,
-        bottomStart: bottomStartRef.current
-      }
-      const prev = prevGeomRef.current
+        bottomStart: bottomStartRef.current,
+      };
+      const prev = prevGeomRef.current;
       const geomChanged =
-        !prev || prev.lines !== geom.lines || prev.lineH !== geom.lineH || prev.readingY !== geom.readingY || prev.bottomStart !== geom.bottomStart
+        !prev ||
+        prev.lines !== geom.lines ||
+        prev.lineH !== geom.lineH ||
+        prev.readingY !== geom.readingY ||
+        prev.bottomStart !== geom.bottomStart;
       if (geomChanged) {
         if (prev && prev.lines.length > 0) {
-          const anchor = charAnchorAtLines(prev.lines, prev.lineH, prev.readingY, prev.bottomStart, pos)
-          pos = scrollPosForAnchor(anchor, geom.lines, geom.lineH, geom.readingY, geom.bottomStart, maxScrollRef.current)
-          lastReport = 0
-        api.reportScroll({
-          scrollPx: Math.round(pos),
-          maxScroll: Math.round(maxScrollRef.current),
-          viewportW: Math.round(viewportRef.current.w)
-        })
+          const anchor = charAnchorAtLines(
+            prev.lines,
+            prev.lineH,
+            prev.readingY,
+            prev.bottomStart,
+            pos,
+          );
+          pos = scrollPosForAnchor(
+            anchor,
+            geom.lines,
+            geom.lineH,
+            geom.readingY,
+            geom.bottomStart,
+            maxScrollRef.current,
+          );
+          lastReport = 0;
+          api.reportScroll({
+            scrollPx: Math.round(pos),
+            maxScroll: Math.round(maxScrollRef.current),
+            viewportW: Math.round(viewportRef.current.w),
+          });
         }
-        prevGeomRef.current = geom
+        prevGeomRef.current = geom;
       }
-      pos = clamp(pos + speed * dt, 0, maxScrollRef.current)
+      pos = clamp(pos + speed * dt, 0, maxScrollRef.current);
 
       // Автостоп: доехали до конца текста (maxScroll===0 — текст весь на экране,
       // двигаться некуда — сразу останавливаем, иначе rAF крутился бы вечно)
       if (s.playing && pos >= maxScrollRef.current) {
-        api.patchState({ playing: false })
+        api.patchState({ playing: false });
       }
 
       if (el) {
-        el.style.transform = `translate3d(0, ${bottomStartRef.current - pos}px, 0) ${mirrorRef.current ? 'scaleX(-1)' : ''}`
+        el.style.transform = `translate3d(0, ${bottomStartRef.current - pos}px, 0) ${mirrorRef.current ? 'scaleX(-1)' : ''}`;
       }
 
       // Активная строка: та, что пересекает линию чтения.
       // Хранится в React-состоянии, чтобы класс .active не терялся
       // при прыжках (Home/End/внешняя перемотка) и виртуализации.
-      const idx = activeLineIndex(readingYRef.current, bottomStartRef.current, pos, lineHRef.current, linesRef.current.length)
+      const idx = activeLineIndex(
+        readingYRef.current,
+        bottomStartRef.current,
+        pos,
+        lineHRef.current,
+        linesRef.current.length,
+      );
       if (idx !== activeIdxRef.current) {
-        activeIdxRef.current = idx
-        setActiveIdx(idx)
+        activeIdxRef.current = idx;
+        setActiveIdx(idx);
       }
 
       // Отчёт позиции в операторское окно — только при реальном движении
       // (в покое сообщения не нужны, меньше трафика и пересоздания объектов)
       if (now - lastReport > 100 && (s.playing || Math.abs(speed) > 0.05)) {
-        lastReport = now
+        lastReport = now;
         api.reportScroll({
           scrollPx: Math.round(pos),
           maxScroll: Math.round(maxScrollRef.current),
-          viewportW: Math.round(viewportRef.current.w)
-        })
+          viewportW: Math.round(viewportRef.current.w),
+        });
       }
 
       // Виртуализация: видимый диапазон вокруг АКТИВНОЙ строки (idx уже
@@ -265,110 +299,117 @@ export function PrompterApp(): React.JSX.Element {
         bottomStartRef.current,
         topGapRef.current,
         lineHRef.current,
-        linesRef.current.length
-      )
-      if (range.first !== visibleRangeRef.current.first || range.last !== visibleRangeRef.current.last) {
-        visibleRangeRef.current = range
-        setVisibleRange(range)
+        linesRef.current.length,
+      );
+      if (
+        range.first !== visibleRangeRef.current.first ||
+        range.last !== visibleRangeRef.current.last
+      ) {
+        visibleRangeRef.current = range;
+        setVisibleRange(range);
       }
 
       // Продолжаем, только если есть чем заниматься
       if (s.playing || Math.abs(speed) > 0.05 || jumpRef.current !== null) {
-        raf = requestAnimationFrame(frame)
+        raf = requestAnimationFrame(frame);
       } else {
-        running = false
+        running = false;
       }
-    }
+    };
 
     const start = (): void => {
-      if (running) return
-      running = true
-      last = performance.now()
-      raf = requestAnimationFrame(frame)
-    }
+      if (running) return;
+      running = true;
+      last = performance.now();
+      raf = requestAnimationFrame(frame);
+    };
 
-    wakeRef.current = start
-    start()
+    wakeRef.current = start;
+    start();
     return () => {
-      cancelAnimationFrame(raf)
-      wakeRef.current = null
-    }
+      cancelAnimationFrame(raf);
+      wakeRef.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, []);
 
   // ------------------------------------------------------------------
   // Шорткаты окна суфлера (работают при фокусе на нём)
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      const s = stateRef.current
+      const s = stateRef.current;
       if (e.code === 'Space') {
-        e.preventDefault()
-        api.patchState({ playing: !s.playing })
+        e.preventDefault();
+        api.patchState({ playing: !s.playing });
       } else if (e.code === 'ArrowUp') {
-        e.preventDefault()
-        api.patchState({ settings: { ...s.settings, wpm: Math.min(400, s.settings.wpm + 5) } })
+        e.preventDefault();
+        api.patchState({ settings: { ...s.settings, wpm: Math.min(400, s.settings.wpm + 5) } });
       } else if (e.code === 'ArrowDown') {
-        e.preventDefault()
-        api.patchState({ settings: { ...s.settings, wpm: Math.max(20, s.settings.wpm - 5) } })
+        e.preventDefault();
+        api.patchState({ settings: { ...s.settings, wpm: Math.max(20, s.settings.wpm - 5) } });
       } else if (e.code === 'Home') {
-        e.preventDefault()
-        jumpRef.current = 0
-        wakeRef.current?.()
-        api.patchState({ playing: false })
+        e.preventDefault();
+        jumpRef.current = 0;
+        wakeRef.current?.();
+        api.patchState({ playing: false });
       } else if (e.code === 'End') {
-        e.preventDefault()
-        jumpRef.current = maxScrollRef.current
-        wakeRef.current?.()
-        api.patchState({ playing: false })
+        e.preventDefault();
+        jumpRef.current = maxScrollRef.current;
+        wakeRef.current?.();
+        api.patchState({ playing: false });
       } else if (e.code === 'Escape') {
-        e.preventDefault()
-        api.closePrompter()
+        e.preventDefault();
+        api.closePrompter();
       }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // Перетаскивание линии чтения мышью / пальцем
   useEffect(() => {
     const onMove = (e: PointerEvent): void => {
-      if (!rlDraggingRef.current) return
-      const el = stageRef.current
-      if (!el) return
-      const rect = el.getBoundingClientRect()
-      const y = e.clientY - rect.top
-      const pct = clamp((y / rect.height) * 100, 20, 90)
-      const cur = stateRef.current.settings.readingLinePos
-      if (Math.abs(Math.round(pct) - cur) < 1) return
-      api.patchState({ settings: { ...stateRef.current.settings, readingLinePos: Math.round(pct) } })
-    }
+      if (!rlDraggingRef.current) return;
+      const el = stageRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const y = e.clientY - rect.top;
+      const pct = clamp((y / rect.height) * 100, 20, 90);
+      const cur = stateRef.current.settings.readingLinePos;
+      if (Math.abs(Math.round(pct) - cur) < 1) return;
+      api.patchState({
+        settings: { ...stateRef.current.settings, readingLinePos: Math.round(pct) },
+      });
+    };
     const onUp = (): void => {
-      rlDraggingRef.current = false
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+      rlDraggingRef.current = false;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
     return () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-    }
-  }, [])
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, []);
 
   // Клик в любом месте окна суфлера — пауза (удобно на площадке)
   const togglePlay = useCallback(() => {
-    api.patchState({ playing: !stateRef.current.playing })
-  }, [])
+    api.patchState({ playing: !stateRef.current.playing });
+  }, []);
 
   // ------------------------------------------------------------------
   // Видимые строки. visibleRange может быть устаревшим на один кадр после резкой
   // смены шрифта (число строк переноса изменилось) — пропускаем вышедшие за пределы.
-  const visibleItems: { i: number; line: LineInfo }[] = []
+  const visibleItems: { i: number; line: LineInfo }[] = [];
   for (let i = visibleRange.first; i <= visibleRange.last; i++) {
-    const t = lines[i]
-    if (t === undefined) continue
-    visibleItems.push({ i, line: t })
+    const t = lines[i];
+    if (t === undefined) continue;
+    visibleItems.push({ i, line: t });
   }
 
-  const highlightBg = settings.highlightLine ? highlightBackground(settings.backgroundColor) : undefined
+  const highlightBg = settings.highlightLine
+    ? highlightBackground(settings.backgroundColor)
+    : undefined;
 
   return (
     <div
@@ -385,27 +426,30 @@ export function PrompterApp(): React.JSX.Element {
           borderColor: settings.textColor,
           opacity: settings.showReadingLine ? 0.25 : 0,
           cursor: settings.showReadingLine ? 'row-resize' : 'default',
-          pointerEvents: settings.showReadingLine ? 'auto' : 'none'
+          pointerEvents: settings.showReadingLine ? 'auto' : 'none',
         }}
         onPointerDown={(e) => {
           if (!settings.showReadingLine) {
-            api.patchState({ settings: { ...settings, showReadingLine: true } })
-            return
+            api.patchState({ settings: { ...settings, showReadingLine: true } });
+            return;
           }
-          rlDraggingRef.current = true
-          e.preventDefault()
-          e.stopPropagation()
+          rlDraggingRef.current = true;
+          e.preventDefault();
+          e.stopPropagation();
         }}
       />
       <div className="prompter-content" style={{ height: totalH + topGapPx + bottomGapPx }}>
         <div ref={contentRef} className="prompter-lines">
           {visibleItems.map(({ i, line }) => {
-            const isEmpty = line.text.length === 0
+            const isEmpty = line.text.length === 0;
             return (
               <div
                 key={i}
                 id={`line-${i}`}
-                className={[i === activeIdx ? 'line active' : 'line', line.align !== 'left' ? `align-${line.align}` : ''].join(' ')}
+                className={[
+                  i === activeIdx ? 'line active' : 'line',
+                  line.align !== 'left' ? `align-${line.align}` : '',
+                ].join(' ')}
                 style={{
                   top: i * lineH,
                   height: lineH,
@@ -414,23 +458,25 @@ export function PrompterApp(): React.JSX.Element {
                   fontFamily: settings.fontFamily,
                   color: settings.textColor,
                   width: '100%',
-                  backgroundColor: i === activeIdx ? highlightBg : undefined
+                  backgroundColor: i === activeIdx ? highlightBg : undefined,
                 }}
                 data-empty={isEmpty}
               >
-                {isEmpty ? '\u00A0' : line.words.map((w, wi) => {
-                  const seg = segments[w.segIndex]
-                  return (
-                    <span key={wi} className={fmtClass(seg)}>
-                      {w.word}{' '}
-                    </span>
-                  )
-                })}
+                {isEmpty
+                  ? '\u00A0'
+                  : line.words.map((w, wi) => {
+                      const seg = segments[w.segIndex];
+                      return (
+                        <span key={wi} className={fmtClass(seg)}>
+                          {w.word}{' '}
+                        </span>
+                      );
+                    })}
               </div>
-            )
+            );
           })}
         </div>
       </div>
     </div>
-  )
+  );
 }
