@@ -19,7 +19,7 @@ jobs:
           - os: windows-latest
             args: --win --x64
           - os: ubuntu-latest
-            args: --linux.AppImage --x64
+            args: --linux --x64
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
