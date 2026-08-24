@@ -32,7 +32,8 @@ body {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  pointer-events: none;
+  cursor: row-resize;
+  pointer-events: auto;
 }
 
 .prompter-lines {
@@ -78,7 +79,8 @@ body {
   right: 0;
   border-top: 2px solid rgba(255, 255, 255, 0.35);
   z-index: 10;
-  pointer-events: none;
+  cursor: row-resize;
+  pointer-events: auto;
 }
 
 /* Форматирование текста */

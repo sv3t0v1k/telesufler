@@ -44,6 +44,7 @@ export function PrompterApp(): React.JSX.Element {
   const topGapRef = useRef(0)
   const mirrorRef = useRef(false)
   const visibleRangeRef = useRef({ first: 0, last: 0 })
+  const rlDraggingRef = useRef(false)
 
   // Снапшот геометрии прошлого кадра — для символьного якоря при смене
   // раскладки (fontSize/lineHeight/поля/ширина): строки переносятся заново,
@@ -328,6 +329,30 @@ export function PrompterApp(): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  // Перетаскивание линии чтения мышью / пальцем
+  useEffect(() => {
+    const onMove = (e: PointerEvent): void => {
+      if (!rlDraggingRef.current) return
+      const el = stageRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      const y = e.clientY - rect.top
+      const pct = clamp((y / rect.height) * 100, 20, 90)
+      const cur = stateRef.current.settings.readingLinePos
+      if (Math.abs(Math.round(pct) - cur) < 1) return
+      api.patchState({ settings: { ...stateRef.current.settings, readingLinePos: Math.round(pct) } })
+    }
+    const onUp = (): void => {
+      rlDraggingRef.current = false
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+  }, [])
+
   // Клик в любом месте окна суфлера — пауза (удобно на площадке)
   const togglePlay = useCallback(() => {
     api.patchState({ playing: !stateRef.current.playing })
@@ -358,7 +383,18 @@ export function PrompterApp(): React.JSX.Element {
         style={{
           top: `${settings.readingLinePos}%`,
           borderColor: settings.textColor,
-          opacity: settings.showReadingLine ? 0.25 : 0
+          opacity: settings.showReadingLine ? 0.25 : 0,
+          cursor: settings.showReadingLine ? 'row-resize' : 'default',
+          pointerEvents: settings.showReadingLine ? 'auto' : 'none'
+        }}
+        onPointerDown={(e) => {
+          if (!settings.showReadingLine) {
+            api.patchState({ settings: { ...settings, showReadingLine: true } })
+            return
+          }
+          rlDraggingRef.current = true
+          e.preventDefault()
+          e.stopPropagation()
         }}
       />
       <div className="prompter-content" style={{ height: totalH + topGapPx + bottomGapPx }}>
