@@ -28,6 +28,9 @@ export function PrompterApp(): React.JSX.Element {
     maxScroll: 0,
     prompterOpen: true,
     prompterMode: 'fullscreen',
+    countdown: null,
+    locked: false,
+    scriptPositions: {},
   });
   const [viewport, setViewport] = useState({ w: window.innerWidth, h: window.innerHeight });
   const viewportRef = useRef(viewport);
@@ -110,6 +113,20 @@ export function PrompterApp(): React.JSX.Element {
     };
   }, []);
 
+  // Обратный отсчёт: тикает раз в секунду, при достижении 0 — запускает прокрутку
+  useEffect(() => {
+    if (state.countdown === null || state.countdown <= 0) return;
+    const timer = setTimeout(() => {
+      const next = state.countdown! - 1;
+      if (next <= 0) {
+        api.patchState({ countdown: null, playing: true });
+      } else {
+        api.patchState({ countdown: next });
+      }
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [state.countdown]);
+
   // Внешняя перемотка (слайдер / стоп из операторского окна) и пробуждение
   // движка: прыжок обрабатывается в rAF-цикле, поэтому если он остановлен —
   // его нужно разбудить. Важно: НЕ прыгать при смене only playing — отчёты
@@ -126,7 +143,6 @@ export function PrompterApp(): React.JSX.Element {
       jumpRef.current = state.scrollPx;
     }
     wakeRef.current?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.scrollPx, state.text, state.playing, geometryKey]);
 
   // ------------------------------------------------------------------
@@ -170,6 +186,7 @@ export function PrompterApp(): React.JSX.Element {
       scrollPx: Math.round(stateRef.current.scrollPx),
       maxScroll: Math.round(maxScroll),
       viewportW: Math.round(viewport.w),
+      pxPerSec: pxPerSecRef.current,
     });
   }, [maxScroll]);
 
@@ -206,6 +223,7 @@ export function PrompterApp(): React.JSX.Element {
           scrollPx: Math.round(pos),
           maxScroll: Math.round(maxScrollRef.current),
           viewportW: Math.round(viewportRef.current.w),
+          pxPerSec: pxPerSecRef.current,
         });
       }
 
@@ -248,6 +266,7 @@ export function PrompterApp(): React.JSX.Element {
             scrollPx: Math.round(pos),
             maxScroll: Math.round(maxScrollRef.current),
             viewportW: Math.round(viewportRef.current.w),
+            pxPerSec: pxPerSecRef.current,
           });
         }
         prevGeomRef.current = geom;
@@ -287,6 +306,7 @@ export function PrompterApp(): React.JSX.Element {
           scrollPx: Math.round(pos),
           maxScroll: Math.round(maxScrollRef.current),
           viewportW: Math.round(viewportRef.current.w),
+          pxPerSec: pxPerSecRef.current,
         });
       }
 
@@ -340,7 +360,22 @@ export function PrompterApp(): React.JSX.Element {
       const s = stateRef.current;
       if (e.code === 'Space') {
         e.preventDefault();
-        api.patchState({ playing: !s.playing });
+        if (s.playing) {
+          api.patchState({ playing: false });
+        } else if (s.countdown !== null && s.countdown > 0) {
+          api.patchState({ countdown: null });
+        } else if (s.settings.countdown > 0) {
+          api.patchState({ countdown: s.settings.countdown });
+        } else {
+          api.patchState({ playing: true });
+        }
+      } else if (e.code === 'Escape') {
+        e.preventDefault();
+        if (s.countdown !== null && s.countdown > 0) {
+          api.patchState({ countdown: null });
+        } else {
+          api.closePrompter();
+        }
       } else if (e.code === 'ArrowUp') {
         e.preventDefault();
         api.patchState({ settings: { ...s.settings, wpm: Math.min(400, s.settings.wpm + 5) } });
@@ -357,9 +392,6 @@ export function PrompterApp(): React.JSX.Element {
         jumpRef.current = maxScrollRef.current;
         wakeRef.current?.();
         api.patchState({ playing: false });
-      } else if (e.code === 'Escape') {
-        e.preventDefault();
-        api.closePrompter();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -394,7 +426,16 @@ export function PrompterApp(): React.JSX.Element {
 
   // Клик в любом месте окна суфлера — пауза (удобно на площадке)
   const togglePlay = useCallback(() => {
-    api.patchState({ playing: !stateRef.current.playing });
+    const s = stateRef.current;
+    if (s.playing) {
+      api.patchState({ playing: false });
+    } else if (s.countdown !== null && s.countdown > 0) {
+      api.patchState({ countdown: null });
+    } else if (s.settings.countdown > 0) {
+      api.patchState({ countdown: s.settings.countdown });
+    } else {
+      api.patchState({ playing: true });
+    }
   }, []);
 
   // ------------------------------------------------------------------
@@ -418,6 +459,14 @@ export function PrompterApp(): React.JSX.Element {
       style={{ background: settings.backgroundColor, cursor: 'none' }}
       onClick={togglePlay}
     >
+      {/* Обратный отсчёт перед стартом */}
+      {state.countdown !== null && state.countdown > 0 && (
+        <div className="countdown-overlay">
+          <span className="countdown-number">{state.countdown}</span>
+        </div>
+      )}
+      {/* Индикатор воспроизведения — тонкая полоса внизу окна */}
+      <div className={`playback-indicator ${state.playing ? 'active' : ''}`} />
       {/* Линия чтения — невидимый ориентир */}
       <div
         className="reading-line"

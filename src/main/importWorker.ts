@@ -30,7 +30,17 @@ async function extractDocument(filePath: string): Promise<string> {
     }
     case '.pdf': {
       const buffer = fs.readFileSync(filePath);
+      if (buffer.length === 0) {
+        throw new Error('PDF файл пуст');
+      }
+      // Проверка сигнатуры PDF (%PDF-)
+      if (buffer.length < 5 || buffer.subarray(0, 5).toString('latin1') !== '%PDF-') {
+        throw new Error('Файл не является корректным PDF');
+      }
       const { PDFParse } = await import('pdf-parse');
+      if (typeof PDFParse !== 'function') {
+        throw new Error('Модуль PDF недоступен');
+      }
       const parser = new PDFParse({ data: buffer });
       try {
         const info = await parser.getInfo().catch((err) => {
@@ -39,6 +49,9 @@ async function extractDocument(filePath: string): Promise<string> {
           );
         });
         const pages = info?.total ?? 0;
+        if (pages === 0) {
+          throw new Error('PDF не содержит страниц');
+        }
         if (pages > MAX_PDF_PAGES) {
           throw new Error(`PDF слишком большой (${pages} страниц, лимит ${MAX_PDF_PAGES})`);
         }
@@ -47,9 +60,11 @@ async function extractDocument(filePath: string): Promise<string> {
             `Не удалось извлечь текст из PDF: ${err instanceof Error ? err.message : 'неизвестная ошибка'}`,
           );
         });
-        const text = data.text ?? '';
+        const text = data?.text ?? '';
         if (!text.trim()) {
-          throw new Error('PDF не содержит извлекаемого текста');
+          throw new Error(
+            'PDF не содержит извлекаемого текста (возможно, это сканированный документ)',
+          );
         }
         return text;
       } finally {

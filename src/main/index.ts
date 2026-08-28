@@ -6,6 +6,7 @@ import {
   DEFAULT_SETTINGS,
   MAX_IMPORT_BYTES,
   MAX_TEXT_LENGTH,
+  type FormattedSegment,
   type ImportResult,
   type PrompterState,
   type DisplayInfo,
@@ -41,6 +42,9 @@ const FALLBACK_STATE: PrompterState = {
   maxScroll: 0,
   prompterOpen: false,
   prompterMode: 'fullscreen',
+  countdown: null,
+  locked: false,
+  scriptPositions: {},
 };
 
 function parseStateFile(filePath: string): unknown {
@@ -137,12 +141,39 @@ function updateState(patch: Partial<PrompterState>): void {
     // При смене текста сбрасываем транспорт в начало, остальные поля патча
     // (например, settings) применяем целиком — не теряем их.
     const { text, ...rest } = patch;
-    state = { ...state, ...rest, text, scrollPx: 0, maxScroll: 0, playing: false };
+
+    // Сохраняем позицию текущего скрипта перед переключением
+    const prevKey = textKey(state.text);
+    const positions = { ...state.scriptPositions };
+    if (prevKey) {
+      positions[prevKey] = state.scrollPx;
+    }
+
+    // Восстанавливаем позицию нового скрипта
+    const newKey = textKey(text);
+    const restoredScroll = newKey && positions[newKey] ? positions[newKey] : 0;
+
+    state = {
+      ...state,
+      ...rest,
+      text,
+      scrollPx: restoredScroll,
+      maxScroll: 0,
+      playing: false,
+      scriptPositions: positions,
+    };
   } else {
     state = { ...state, ...patch };
   }
   persist(state);
   broadcast();
+}
+
+// Простой ключ для идентификации скрипта (первые 100 символов + длина)
+function textKey(text: string | FormattedSegment[]): string | null {
+  const raw = typeof text === 'string' ? text : text.map((s) => s.text).join('');
+  if (!raw) return null;
+  return `${raw.length}:${raw.slice(0, 100)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -508,6 +539,7 @@ function registerIpc(): void {
         scrollPx: Number.isFinite(report.scrollPx) ? report.scrollPx : 0,
         maxScroll: Number.isFinite(report.maxScroll) ? report.maxScroll : 0,
         viewportW: Number.isFinite(report.viewportW) ? report.viewportW : 0,
+        pxPerSec: Number.isFinite(report.pxPerSec) ? report.pxPerSec : 0,
       });
     }
   });

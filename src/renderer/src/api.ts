@@ -32,12 +32,16 @@ function buildFallback() {
       textColor: '#ffffff',
       backgroundColor: '#000000',
       alwaysOnTop: false,
+      countdown: 0,
     },
     playing: false,
     scrollPx: 0,
     maxScroll: 0,
     prompterOpen: true,
     prompterMode: 'fullscreen',
+    countdown: null,
+    locked: false,
+    scriptPositions: {},
   };
 
   const listeners: Array<(s: PrompterState) => void> = [];

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
   DEFAULT_SETTINGS,
   toSegments,
@@ -9,6 +9,37 @@ import {
 } from '@shared/types';
 import { getApi } from '../api';
 import { PreviewPane } from './PreviewPane';
+import { parseHeadings } from '../lib/outline';
+
+function OutlineNav({
+  text,
+  onJumpToOffset,
+}: {
+  text: string;
+  onJumpToOffset: (offset: number) => void;
+}): React.JSX.Element {
+  const headings = useMemo(() => parseHeadings(text), [text]);
+
+  if (headings.length === 0) {
+    return <div className="outline-empty">Нет заголовков MD (# Heading)</div>;
+  }
+
+  return (
+    <div className="outline">
+      {headings.map((h, i) => (
+        <button
+          key={i}
+          className="outline-item"
+          style={{ paddingLeft: `${(h.level - 1) * 12 + 8}px` }}
+          onClick={() => onJumpToOffset(h.charOffset)}
+          title={h.text}
+        >
+          {h.text}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 const FONT_OPTIONS = [
   { label: 'Georgia (сериф)', value: '"Georgia", "Times New Roman", serif' },
@@ -73,11 +104,19 @@ export function OperatorApp(): React.JSX.Element {
     maxScroll: 0,
     prompterOpen: false,
     prompterMode: 'fullscreen',
+    countdown: null,
+    locked: false,
+    scriptPositions: {},
   });
   const [draft, setDraft] = useState('');
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [selectedDisplay, setSelectedDisplay] = useState<number | null>(null);
-  const [scroll, setScroll] = useState<ScrollReport>({ scrollPx: 0, maxScroll: 0, viewportW: 0 });
+  const [scroll, setScroll] = useState<ScrollReport>({
+    scrollPx: 0,
+    maxScroll: 0,
+    viewportW: 0,
+    pxPerSec: 0,
+  });
   // Локальная оценка maxScroll в px суфлера (пока суфлер закрыт и отчётов нет)
   const [localMax, setLocalMax] = useState(0);
   const [importing, setImporting] = useState(false);
@@ -85,11 +124,143 @@ export function OperatorApp(): React.JSX.Element {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [activePreset, setActivePreset] = useState<PresetName | null>(null);
+  const [searchVisible, setSearchVisible] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [replaceVisible, setReplaceVisible] = useState(false);
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [searchMatchCount, setSearchMatchCount] = useState(0);
+  const [searchMatchIndex, setSearchMatchIndex] = useState(0);
+  const [sessionStart, setSessionStart] = useState<number | null>(null);
+  const [sessionStats, setSessionStats] = useState<{
+    estMinutes: number;
+    actualSeconds: number;
+    avgWpm: number;
+  } | null>(null);
+  const [history, setHistory] = useState<string[]>(['']);
+  const [historyIndex, setHistoryIndex] = useState(0);
+  const historyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((message: string, duration = 3500): void => {
     setToast(message);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), duration);
+  }, []);
+
+  // Undo/Redo для текста
+  const pushHistory = useCallback(
+    (text: string) => {
+      if (historyTimerRef.current) {
+        clearTimeout(historyTimerRef.current);
+      }
+      historyTimerRef.current = setTimeout(() => {
+        setHistory((prev) => {
+          const newHistory = prev.slice(0, historyIndex + 1);
+          newHistory.push(text);
+          if (newHistory.length > 50) newHistory.shift();
+          return newHistory;
+        });
+        setHistoryIndex((prev) => Math.min(prev + 1, 49));
+      }, 500);
+    },
+    [historyIndex],
+  );
+
+  const undo = useCallback(() => {
+    if (historyIndex > 0) {
+      const newIndex = historyIndex - 1;
+      setHistoryIndex(newIndex);
+      setDraft(history[newIndex]);
+    }
+  }, [history, historyIndex]);
+
+  const redo = useCallback(() => {
+    if (historyIndex < history.length - 1) {
+      const newIndex = historyIndex + 1;
+      setHistoryIndex(newIndex);
+      setDraft(history[newIndex]);
+    }
+  }, [history, historyIndex]);
+  const countMatches = useCallback((text: string, query: string): number => {
+    if (!query) return 0;
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(escaped, 'gi');
+    return (text.match(re) || []).length;
+  }, []);
+
+  // Навигация по совпадениям
+  const navigateMatch = useCallback(
+    (direction: 1 | -1) => {
+      if (!searchQuery) return;
+      const text = draft;
+      const escaped = searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(escaped, 'gi');
+      const matches = [...text.matchAll(re)];
+      if (matches.length === 0) return;
+
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+
+      const currentPos = textarea.selectionStart;
+      let newIndex: number;
+      if (direction === 1) {
+        newIndex = matches.findIndex((m) => (m.index ?? 0) > currentPos);
+        if (newIndex === -1) newIndex = 0;
+      } else {
+        newIndex = matches.reduce((acc, m, i) => ((m.index ?? 0) < currentPos - 1 ? i : acc), -1);
+        if (newIndex === -1) newIndex = matches.length - 1;
+      }
+
+      const match = matches[newIndex];
+      if (match && match.index !== undefined) {
+        textarea.focus();
+        textarea.setSelectionRange(match.index, match.index + match[0].length);
+        setSearchMatchIndex(newIndex + 1);
+      }
+    },
+    [searchQuery, draft],
+  );
+
+  // Замена текущего совпадения
+  const replaceOne = useCallback(() => {
+    if (!searchQuery) return;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    const selected = draft.slice(start, end);
+
+    const escaped = searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(escaped, 'gi');
+    if (re.test(selected)) {
+      const newText = draft.slice(0, start) + replaceQuery + draft.slice(end);
+      setDraft(newText);
+      setTimeout(() => {
+        textarea.focus();
+        textarea.setSelectionRange(start, start + replaceQuery.length);
+      }, 0);
+    }
+    navigateMatch(1);
+  }, [searchQuery, replaceQuery, draft, navigateMatch]);
+
+  // Замена всех совпадений
+  const replaceAll = useCallback(() => {
+    if (!searchQuery) return;
+    const escaped = searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(escaped, 'gi');
+    const count = (draft.match(re) || []).length;
+    if (count === 0) return;
+    const newText = draft.replace(re, replaceQuery);
+    setDraft(newText);
+    showToast(`Заменено ${count} совпадений`);
+  }, [searchQuery, replaceQuery, draft, showToast]);
+
+  // Закрытие панели поиска
+  const closeSearch = useCallback(() => {
+    setSearchVisible(false);
+    setReplaceVisible(false);
+    setSearchQuery('');
+    setReplaceQuery('');
   }, []);
 
   useEffect(() => {
@@ -149,6 +320,39 @@ export function OperatorApp(): React.JSX.Element {
     return () => clearTimeout(t);
   }, [draft]);
 
+  // Отслеживание сессии чтения
+  const prevPlayingRef = useRef(false);
+  useEffect(() => {
+    const wasPlaying = prevPlayingRef.current;
+    prevPlayingRef.current = state.playing;
+
+    if (!wasPlaying && state.playing) {
+      // Начало воспроизведения
+      setSessionStart(Date.now());
+      setSessionStats(null);
+    } else if (wasPlaying && !state.playing && sessionStart) {
+      // Окончание воспроизведения — показать статистику
+      const actualSeconds = (Date.now() - sessionStart) / 1000;
+      const readWords = draft.trim().split(/\s+/).length;
+      const avgWpm = actualSeconds > 0 ? (readWords / actualSeconds) * 60 : 0;
+      const estMinutes = state.settings.wpm > 0 ? readWords / state.settings.wpm : 0;
+
+      // Показываем статистику только если прочитали больше 50% текста
+      const readRatio = effectiveMax > 0 ? displayPx / effectiveMax : 0;
+      if (readRatio > 0.5) {
+        setSessionStats({ estMinutes, actualSeconds, avgWpm });
+      }
+    }
+  }, [state.playing]);
+
+  // Автоблокировка при воспроизведении или обратном отсчёте
+  useEffect(() => {
+    const shouldLock = state.playing || (state.countdown !== null && state.countdown > 0);
+    if (shouldLock && !state.locked) {
+      patch({ locked: true });
+    }
+  }, [state.playing, state.countdown]);
+
   const patch = useCallback((p: Partial<PrompterState>) => {
     setState((prev) => ({ ...prev, ...p }));
     api.patchState(p);
@@ -180,6 +384,8 @@ export function OperatorApp(): React.JSX.Element {
   const progress = effectiveMax > 0 ? Math.min(1, Math.max(0, displayPx / effectiveMax)) : 0;
   const words = draft.trim() ? draft.trim().split(/\s+/).length : 0;
   const estMinutes = state.settings.wpm > 0 ? words / state.settings.wpm : 0;
+  const remainingPx = effectiveMax - displayPx;
+  const remainingSeconds = scroll.pxPerSec > 0 ? remainingPx / scroll.pxPerSec : 0;
 
   const applyText = useCallback((): void => {
     const current =
@@ -191,15 +397,25 @@ export function OperatorApp(): React.JSX.Element {
   }, [draft, state.text, patch]);
 
   const togglePlay = (): void => {
-    patch({ playing: !state.playing });
+    if (state.playing) {
+      patch({ playing: false });
+    } else if (state.countdown !== null && state.countdown > 0) {
+      // Во время отсчёта — отмена
+      patch({ countdown: null });
+    } else if (state.settings.countdown > 0) {
+      // Запускаем обратный отсчёт
+      patch({ countdown: state.settings.countdown });
+    } else {
+      patch({ playing: true });
+    }
   };
 
   const stop = (): void => {
-    patch({ playing: false, scrollPx: 0 });
+    patch({ playing: false, scrollPx: 0, countdown: null });
   };
 
   const toStart = (): void => {
-    patch({ playing: false, scrollPx: 0 });
+    patch({ playing: false, scrollPx: 0, countdown: null });
   };
 
   const toEnd = (): void => {
@@ -241,8 +457,8 @@ export function OperatorApp(): React.JSX.Element {
 
   // Шорткаты оператора: Space, стрелки, Cmd+Enter, Home/End.
   // Используем ref, чтобы обработчик регистрировался один раз.
-  const keysRef = useRef({ patch, patchSettings, applyText, togglePlay });
-  keysRef.current = { patch, patchSettings, applyText, togglePlay };
+  const keysRef = useRef({ patch, patchSettings, applyText, togglePlay, stop, undo, redo });
+  keysRef.current = { patch, patchSettings, applyText, togglePlay, stop, undo, redo };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -250,6 +466,37 @@ export function OperatorApp(): React.JSX.Element {
       const inField = tag === 'textarea' || tag === 'input' || tag === 'select';
       const mod = e.metaKey || e.ctrlKey;
 
+      if (e.code === 'KeyZ' && mod && !e.shiftKey) {
+        // Cmd/Ctrl+Z — отмена
+        e.preventDefault();
+        keysRef.current.undo();
+        return;
+      }
+      if (e.code === 'KeyZ' && mod && e.shiftKey) {
+        // Cmd/Ctrl+Shift+Z — повтор
+        e.preventDefault();
+        keysRef.current.redo();
+        return;
+      }
+      if (e.code === 'KeyY' && mod) {
+        // Cmd/Ctrl+Y — повтор (альтернатива)
+        e.preventDefault();
+        keysRef.current.redo();
+        return;
+      }
+      if (e.code === 'KeyF' && mod) {
+        // Cmd/Ctrl+F — открыть поиск
+        e.preventDefault();
+        setSearchVisible((v) => !v);
+        return;
+      }
+      if (e.code === 'KeyH' && mod) {
+        // Cmd/Ctrl+H — открыть поиск с заменой
+        e.preventDefault();
+        setSearchVisible(true);
+        setReplaceVisible(true);
+        return;
+      }
       if (e.code === 'Enter' && mod) {
         // Cmd/Ctrl+Enter — применить сценарий из любого места
         e.preventDefault();
@@ -269,6 +516,9 @@ export function OperatorApp(): React.JSX.Element {
       if (e.code === 'Space') {
         e.preventDefault();
         keysRef.current.togglePlay();
+      } else if (e.code === 'Escape') {
+        e.preventDefault();
+        keysRef.current.stop();
       } else if (e.code === 'ArrowUp') {
         e.preventDefault();
         keysRef.current.patchSettings({ wpm: Math.min(400, state.settings.wpm + 5) });
@@ -311,26 +561,115 @@ export function OperatorApp(): React.JSX.Element {
             <div className="actions">
               <button
                 className="btn ghost"
+                onClick={() => patch({ locked: !state.locked })}
+                title={
+                  state.locked ? 'Разблокировать редактирование' : 'Заблокировать редактирование'
+                }
+              >
+                {state.locked ? '🔒' : '🔓'}
+              </button>
+              <button
+                className="btn ghost"
                 onClick={handleImport}
-                disabled={importing}
+                disabled={importing || state.locked}
                 title="DOCX, PDF, RTF, TXT, MD (Cmd/Ctrl+O)"
               >
                 {importing ? 'Читаем…' : 'Импорт'}
               </button>
-              <button className="btn primary" onClick={applyText} disabled={!textIsChanged}>
+              <button
+                className="btn primary"
+                onClick={applyText}
+                disabled={!textIsChanged || state.locked}
+              >
                 Применить {draft !== state.text ? '●' : ''}
               </button>
             </div>
             <kbd title="Cmd/Ctrl+Enter">⌘⏎</kbd>
           </div>
+          {searchVisible && (
+            <div className="search-panel">
+              <div className="search-row">
+                <input
+                  type="text"
+                  className="search-input"
+                  placeholder="Найти..."
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setSearchMatchCount(countMatches(draft, e.target.value));
+                    setSearchMatchIndex(e.target.value ? 1 : 0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      navigateMatch(e.shiftKey ? -1 : 1);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      closeSearch();
+                    }
+                  }}
+                  autoFocus
+                />
+                <span className="search-counter">
+                  {searchQuery ? `${searchMatchIndex}/${searchMatchCount}` : '0/0'}
+                </span>
+                <button
+                  className="btn ghost"
+                  onClick={() => navigateMatch(-1)}
+                  disabled={!searchQuery}
+                >
+                  ↑
+                </button>
+                <button
+                  className="btn ghost"
+                  onClick={() => navigateMatch(1)}
+                  disabled={!searchQuery}
+                >
+                  ↓
+                </button>
+                <button
+                  className="btn ghost"
+                  onClick={() => setReplaceVisible(!replaceVisible)}
+                  title="Заменить (Cmd/Ctrl+H)"
+                >
+                  +
+                </button>
+                <button className="btn ghost" onClick={closeSearch}>
+                  ✕
+                </button>
+              </div>
+              {replaceVisible && (
+                <div className="search-row">
+                  <input
+                    type="text"
+                    className="search-input"
+                    placeholder="Заменить на..."
+                    value={replaceQuery}
+                    onChange={(e) => setReplaceQuery(e.target.value)}
+                    autoFocus={replaceVisible}
+                  />
+                  <button className="btn ghost" onClick={replaceOne} disabled={!searchQuery}>
+                    Заменить
+                  </button>
+                  <button className="btn ghost" onClick={replaceAll} disabled={!searchQuery}>
+                    Все
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           <textarea
             ref={textareaRef}
             className="script-input"
             placeholder="Вставьте текст сценария или нажмите «Импорт» — поддерживаются DOCX, PDF, RTF, TXT…"
             value={draft}
             onChange={(e) => {
-              setDraft(e.target.value);
+              if (state.locked) return;
+              const newText = e.target.value;
+              setDraft(newText);
+              pushHistory(newText);
             }}
+            readOnly={state.locked}
             spellCheck={false}
           />
           <div className="stats-row">
@@ -343,11 +682,41 @@ export function OperatorApp(): React.JSX.Element {
 
         <div className="section">
           <div className="section-head">
+            <h2>Содержание</h2>
+          </div>
+          <OutlineNav
+            text={draft}
+            onJumpToOffset={(offset) => {
+              // Преобразуем charOffset в приблизительный scrollPx
+              const ratio = draft.length > 0 ? offset / draft.length : 0;
+              const targetPx = ratio * effectiveMax;
+              seekTo(targetPx);
+            }}
+          />
+        </div>
+
+        <div className="section">
+          <div className="section-head">
             <h2>Транспорт</h2>
           </div>
+          <label className="field">
+            <span>Обратный отсчёт</span>
+            <select
+              value={state.settings.countdown}
+              onChange={(e) => patchSettings({ countdown: Number(e.target.value) })}
+            >
+              <option value={0}>Выкл</option>
+              <option value={3}>3 сек</option>
+              <option value={5}>5 сек</option>
+            </select>
+          </label>
           <div className="transport">
             <button className="btn big play" onClick={togglePlay} title="Пробел">
-              {state.playing ? '⏸ Пауза' : '▶ Пуск'}
+              {state.countdown !== null && state.countdown > 0
+                ? `${state.countdown}…`
+                : state.playing
+                  ? '⏸ Пауза'
+                  : '▶ Пуск'}
             </button>
             <button className="btn big ghost" onClick={stop} title="Стоп и в начало">
               ⏮ Стоп
@@ -368,6 +737,11 @@ export function OperatorApp(): React.JSX.Element {
             </div>
             <span className="progress-label">
               {Math.round(progress * 100)}% · {displayPx.toFixed(0)}px
+            </span>
+            <span className="progress-time">
+              {remainingSeconds > 0
+                ? `≈ ${Math.ceil(remainingSeconds / 60)}:${String(Math.ceil(remainingSeconds) % 60).padStart(2, '0')} осталось`
+                : '—'}
             </span>
             <input
               className="seek"
@@ -637,6 +1011,11 @@ export function OperatorApp(): React.JSX.Element {
               </button>
             )}
           </div>
+          <div className="row">
+            <button className="btn ghost" onClick={() => api.checkForUpdates()}>
+              Проверить обновления
+            </button>
+          </div>
         </div>
       </aside>
       <main className="preview-zone">
@@ -650,6 +1029,32 @@ export function OperatorApp(): React.JSX.Element {
         />
       </main>
       {toast && <div className="toast">{toast}</div>}
+      {sessionStats && (
+        <div className="stats-overlay">
+          <div className="stats-modal">
+            <h3>Статистика сессии</h3>
+            <div className="stats-grid">
+              <div className="stats-item">
+                <span className="stats-label">Расчётное время</span>
+                <span className="stats-value">{sessionStats.estMinutes.toFixed(1)} мин</span>
+              </div>
+              <div className="stats-item">
+                <span className="stats-label">Фактическое время</span>
+                <span className="stats-value">
+                  {(sessionStats.actualSeconds / 60).toFixed(1)} мин
+                </span>
+              </div>
+              <div className="stats-item">
+                <span className="stats-label">Средняя скорость</span>
+                <span className="stats-value">{sessionStats.avgWpm.toFixed(0)} слов/мин</span>
+              </div>
+            </div>
+            <button className="btn primary" onClick={() => setSessionStats(null)}>
+              Закрыть
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

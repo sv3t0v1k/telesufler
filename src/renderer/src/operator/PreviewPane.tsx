@@ -121,7 +121,6 @@ export function PreviewPane({
     if (!prompterOpen || scroll.maxScroll <= 0) {
       setPosPx(clamp(state.scrollPx * scale, 0, maxScrollPreview));
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.scrollPx, prompterOpen, scroll.maxScroll, scale, maxScrollPreview]);
 
   // Символьный якорь при смене раскладки (закрытый суфлер): та же геометрия,
@@ -165,7 +164,6 @@ export function PreviewPane({
   }, [geomKey]);
   useEffect(() => {
     snapRef.current = { lines, lineH, readingY, bottomStart };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   });
 
   const pos = clamp(posPx, 0, maxScrollPreview);

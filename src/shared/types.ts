@@ -12,6 +12,7 @@ export interface AppSettings {
   textColor: string;
   backgroundColor: string;
   alwaysOnTop: boolean;
+  countdown: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -28,6 +29,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   textColor: '#ffffff',
   backgroundColor: '#000000',
   alwaysOnTop: false,
+  countdown: 0,
 };
 
 export interface FormattedSegment {
@@ -57,6 +59,9 @@ export interface PrompterState {
   prompterOpen: boolean;
   prompterMode: 'fullscreen' | 'window';
   prompterWindowBounds?: { x: number; y: number; width: number; height: number };
+  countdown: number | null;
+  locked: boolean;
+  scriptPositions: Record<string, number>;
 }
 
 export interface DisplayInfo {
@@ -74,6 +79,7 @@ export interface ScrollReport {
   scrollPx: number;
   maxScroll: number;
   viewportW: number;
+  pxPerSec: number;
 }
 
 export type ImportResult = { ok: true; text: string } | { ok: false; error: string };

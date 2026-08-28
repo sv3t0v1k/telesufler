@@ -27,6 +27,9 @@ export function sanitizeSettings(
   for (const key of ['mirror', 'highlightLine', 'showReadingLine', 'alwaysOnTop']) {
     if (typeof s[key] === 'boolean') out[key] = s[key];
   }
+  if (typeof s.countdown === 'number' && [0, 3, 5].includes(s.countdown)) {
+    out.countdown = s.countdown;
+  }
   if (typeof s.textColor === 'string' && HEX_COLOR_RE.test(s.textColor))
     out.textColor = s.textColor;
   if (typeof s.backgroundColor === 'string' && HEX_COLOR_RE.test(s.backgroundColor))
@@ -52,6 +55,22 @@ export function sanitizePatch(
     out.text = p.text.slice(0, 200_000);
   }
   if (typeof p.playing === 'boolean') out.playing = p.playing;
+  if (typeof p.locked === 'boolean') out.locked = p.locked;
+  if (p.scriptPositions !== undefined && p.scriptPositions !== null) {
+    const sp = p.scriptPositions as Record<string, unknown>;
+    if (typeof sp === 'object' && !Array.isArray(sp)) {
+      const cleaned: Record<string, number> = {};
+      for (const [key, val] of Object.entries(sp)) {
+        if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+          cleaned[key] = Math.round(val);
+        }
+      }
+      out.scriptPositions = cleaned;
+    }
+  }
+  if (p.countdown === null || (typeof p.countdown === 'number' && p.countdown >= 0)) {
+    out.countdown = p.countdown;
+  }
   if (typeof p.scrollPx === 'number' && Number.isFinite(p.scrollPx)) {
     out.scrollPx = Math.min(MAX_SCROLL_PX, Math.max(0, Math.round(p.scrollPx)));
   }
