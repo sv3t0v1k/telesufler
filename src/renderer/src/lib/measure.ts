@@ -99,7 +99,9 @@ export function breakLines(
             });
             lineWords = [];
           }
-          lines.push({ text: '', words: [] });
+          if (parts[p + 1].length === 0) {
+            lines.push({ text: '', words: [] });
+          }
         }
       }
     }
