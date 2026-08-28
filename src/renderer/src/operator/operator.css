@@ -146,6 +146,9 @@ body {
   line-height: 1.6;
   padding: 12px;
   outline: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
 }
 
 .script-input:focus {
@@ -484,57 +487,6 @@ input[type='range'] {
   background: #1e2532;
 }
 
-.formatting-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  margin-bottom: 8px;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-
-.fmt-group {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.fmt-sep {
-  width: 1px;
-  height: 20px;
-  background: var(--border);
-  margin: 0 4px;
-}
-
-.fmt-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 28px;
-  height: 28px;
-  padding: 0 6px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  font-size: 13px;
-  cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
-}
-
-.fmt-btn:hover {
-  background: #262c37;
-  border-color: var(--border);
-}
-
-.fmt-btn--danger:hover {
-  background: #3a1f1f;
-  border-color: #5c2b2b;
-  color: #f87171;
-}
-
 /* ---------- Пресеты зоны экрана ---------- */
 
 .preset-group {
@@ -605,25 +557,6 @@ input[type='range'] {
   background: var(--accent);
   z-index: 2;
   pointer-events: none;
-}
-
-/* ---------- Форматирование текста ---------- */
-.fmt-bold {
-  font-weight: 700;
-}
-
-.fmt-italic {
-  font-style: italic;
-}
-
-.fmt-underline {
-  text-decoration: underline;
-}
-
-.fmt-stress {
-  color: #fbbf24;
-  font-size: 0.85em;
-  vertical-align: middle;
 }
 
 /* Выравнивание строк в превью */

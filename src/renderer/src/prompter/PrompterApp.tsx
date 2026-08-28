@@ -6,7 +6,7 @@ import {
   type PrompterState,
 } from '@shared/types';
 import { getApi } from '../api';
-import { breakLines, fmtClass, measureWordPx, type LineInfo } from '../lib/measure';
+import { breakLines, measureWordPx, type LineInfo } from '../lib/measure';
 import {
   activeLineIndex,
   charAnchorAtLines,
@@ -446,10 +446,7 @@ export function PrompterApp(): React.JSX.Element {
               <div
                 key={i}
                 id={`line-${i}`}
-                className={[
-                  i === activeIdx ? 'line active' : 'line',
-                  line.align !== 'left' ? `align-${line.align}` : '',
-                ].join(' ')}
+                className={i === activeIdx ? 'line active' : 'line'}
                 style={{
                   top: i * lineH,
                   height: lineH,
@@ -462,16 +459,7 @@ export function PrompterApp(): React.JSX.Element {
                 }}
                 data-empty={isEmpty}
               >
-                {isEmpty
-                  ? '\u00A0'
-                  : line.words.map((w, wi) => {
-                      const seg = segments[w.segIndex];
-                      return (
-                        <span key={wi} className={fmtClass(seg)}>
-                          {w.word}{' '}
-                        </span>
-                      );
-                    })}
+                {isEmpty ? '\u00A0' : line.words.map((w, wi) => <span key={wi}>{w.word} </span>)}
               </div>
             );
           })}

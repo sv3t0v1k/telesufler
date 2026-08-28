@@ -83,25 +83,6 @@ body {
   pointer-events: auto;
 }
 
-/* Форматирование текста */
-.fmt-bold {
-  font-weight: 700;
-}
-
-.fmt-italic {
-  font-style: italic;
-}
-
-.fmt-underline {
-  text-decoration: underline;
-}
-
-.fmt-stress {
-  color: #fbbf24;
-  font-size: 0.85em;
-  vertical-align: middle;
-}
-
 /* Выравнивание строк */
 .line.align-center {
   text-align: center;

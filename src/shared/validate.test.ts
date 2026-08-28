@@ -101,11 +101,8 @@ describe('toSegments / segmentsToRaw round-trip', () => {
     expect(segmentsToRaw(toSegments(text))).toBe(text);
   });
 
-  it('round-trips formatted segments', () => {
-    const segments = [
-      { text: 'hello ', bold: true },
-      { text: 'world', italic: true },
-    ];
+  it('round-trips array of segments', () => {
+    const segments = [{ text: 'hello ' }, { text: 'world' }];
     expect(segmentsToRaw(toSegments(segments))).toBe('hello world');
   });
 });

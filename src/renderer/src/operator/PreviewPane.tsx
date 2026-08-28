@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormattedSegment, PrompterState, ScrollReport } from '@shared/types';
-import { breakLines, fmtClass, type LineInfo } from '../lib/measure';
+import { breakLines, type LineInfo } from '../lib/measure';
 import {
   activeLineIndex,
   charAnchorAtLines,
@@ -252,10 +252,7 @@ export function PreviewPane({
               return (
                 <div
                   key={i}
-                  className={[
-                    i === idx ? 'preview-line active' : 'preview-line',
-                    line.align !== 'left' ? `align-${line.align}` : '',
-                  ].join(' ')}
+                  className={i === idx ? 'preview-line active' : 'preview-line'}
                   style={{
                     top: i * lineH,
                     height: lineH,
@@ -266,16 +263,7 @@ export function PreviewPane({
                   }}
                   data-empty={isEmpty}
                 >
-                  {isEmpty
-                    ? '\u00A0'
-                    : line.words.map((w, wi) => {
-                        const seg = segments[w.segIndex];
-                        return (
-                          <span key={wi} className={fmtClass(seg)}>
-                            {w.word}{' '}
-                          </span>
-                        );
-                      })}
+                  {isEmpty ? '\u00A0' : line.text}
                 </div>
               );
             })}

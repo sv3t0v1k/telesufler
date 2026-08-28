@@ -1,6 +1,6 @@
 {
   "name": "telesufler",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Профессиональный телесуфлер: операторское окно + полноэкранное окно суфлера",
   "main": "./out/main/index.js",
   "author": "aleksejkozemakin",

@@ -32,22 +32,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 export interface FormattedSegment {
   text: string;
-  bold?: boolean;
-  italic?: boolean;
-  underline?: boolean;
-  stress?: boolean;
-  align?: 'left' | 'center' | 'right';
 }
 
 export function toSegments(text: unknown): FormattedSegment[] {
   if (Array.isArray(text)) {
     return text.map((s) => ({
       text: String((s as FormattedSegment).text ?? ''),
-      bold: !!(s as FormattedSegment).bold,
-      italic: !!(s as FormattedSegment).italic,
-      underline: !!(s as FormattedSegment).underline,
-      stress: !!(s as FormattedSegment).stress,
-      align: (s as FormattedSegment).align ?? 'left',
     }));
   }
   const raw = typeof text === 'string' ? text : '';
