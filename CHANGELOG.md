@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.6 - 2026-08-28
+
+### Исправлено
+- Исправлена сборка в GitHub Actions: удалены несовместимые пакеты `@typescript-eslint` (peer dependency конфликт с TypeScript 7)
+- Релиз `v0.2.5` теперь собирается корректно для macOS/Windows/Linux
+
 ## 0.2.5 - 2026-08-28
 
 ### Удалено

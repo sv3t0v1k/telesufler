@@ -1,6 +1,6 @@
 {
   "name": "telesufler",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Профессиональный телесуфлер: операторское окно + полноэкранное окно суфлера",
   "main": "./out/main/index.js",
   "author": "aleksejkozemakin",
@@ -80,8 +80,6 @@
     "@eslint/js": "^9.25.0",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
-    "@typescript-eslint/eslint-plugin": "^8.67.1-alpha.29",
-    "@typescript-eslint/parser": "^8.67.1-alpha.29",
     "@vitejs/plugin-react": "^5.2.0",
     "@vitest/coverage-v8": "^4.1.11",
     "canvas": "^3.2.3",
