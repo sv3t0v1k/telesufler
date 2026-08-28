@@ -308,13 +308,21 @@ export function OperatorApp(): React.JSX.Element {
     };
   }, [showToast]);
 
-  // Автосохранение черновика сценария (переживает перезапуск приложения)
+  // Автосохранение черновика + синхронизация с суфлером
   useEffect(() => {
     const t = setTimeout(() => {
       try {
         localStorage.setItem(DRAFT_KEY, draft);
       } catch {
         // переполнение localStorage — не критично
+      }
+      // Автоматическая синхронизация текста с суфлером
+      const current =
+        typeof state.text === 'string'
+          ? state.text
+          : segmentsToRaw(Array.isArray(state.text) ? s.text : []);
+      if (draft !== current) {
+        patch({ text: draft });
       }
     }, 300);
     return () => clearTimeout(t);
