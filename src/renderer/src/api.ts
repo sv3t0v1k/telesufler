@@ -19,7 +19,7 @@ function buildFallback() {
   const local: PrompterState = {
     text: '',
     settings: {
-      wpm: 120,
+      wpm: 20,
       fontSize: 46,
       fontFamily: '"Georgia", "Times New Roman", serif',
       lineHeight: 1.6,

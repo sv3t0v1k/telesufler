@@ -320,7 +320,7 @@ export function OperatorApp(): React.JSX.Element {
       const current =
         typeof state.text === 'string'
           ? state.text
-          : segmentsToRaw(Array.isArray(state.text) ? s.text : []);
+          : segmentsToRaw(Array.isArray(state.text) ? state.text : []);
       if (draft !== current) {
         patch({ text: draft });
       }
@@ -529,10 +529,10 @@ export function OperatorApp(): React.JSX.Element {
         keysRef.current.stop();
       } else if (e.code === 'ArrowUp') {
         e.preventDefault();
-        keysRef.current.patchSettings({ wpm: Math.min(400, state.settings.wpm + 5) });
+        keysRef.current.patchSettings({ wpm: Math.min(40, state.settings.wpm + 1) });
       } else if (e.code === 'ArrowDown') {
         e.preventDefault();
-        keysRef.current.patchSettings({ wpm: Math.max(20, state.settings.wpm - 5) });
+        keysRef.current.patchSettings({ wpm: Math.max(1, state.settings.wpm - 1) });
       } else if (e.code === 'Home') {
         e.preventDefault();
         keysRef.current.patch({ playing: false, scrollPx: 0 });
@@ -774,9 +774,9 @@ export function OperatorApp(): React.JSX.Element {
           </div>
           <input
             type="range"
-            min={20}
-            max={400}
-            step={5}
+            min={1}
+            max={40}
+            step={1}
             value={state.settings.wpm}
             onChange={(e) => patchSettings({ wpm: Number(e.target.value) })}
           />

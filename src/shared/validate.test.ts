@@ -15,7 +15,7 @@ describe('sanitizeSettings', () => {
       },
       DEFAULT_SETTINGS,
     );
-    expect(result.wpm).toBe(400);
+    expect(result.wpm).toBe(40);
     expect(result.fontSize).toBe(18);
     expect(result.lineHeight).toBe(1.1);
     expect(result.readingLinePos).toBe(20);

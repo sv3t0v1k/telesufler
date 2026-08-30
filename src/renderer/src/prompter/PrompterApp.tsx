@@ -378,10 +378,10 @@ export function PrompterApp(): React.JSX.Element {
         }
       } else if (e.code === 'ArrowUp') {
         e.preventDefault();
-        api.patchState({ settings: { ...s.settings, wpm: Math.min(400, s.settings.wpm + 5) } });
+        api.patchState({ settings: { ...s.settings, wpm: Math.min(40, s.settings.wpm + 1) } });
       } else if (e.code === 'ArrowDown') {
         e.preventDefault();
-        api.patchState({ settings: { ...s.settings, wpm: Math.max(20, s.settings.wpm - 5) } });
+        api.patchState({ settings: { ...s.settings, wpm: Math.max(1, s.settings.wpm - 1) } });
       } else if (e.code === 'Home') {
         e.preventDefault();
         jumpRef.current = 0;

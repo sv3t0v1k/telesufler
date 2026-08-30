@@ -16,7 +16,7 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  wpm: 120,
+  wpm: 20,
   fontSize: 46,
   fontFamily: 'Georgia, "Times New Roman", serif',
   lineHeight: 1.6,
