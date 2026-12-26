@@ -96,3 +96,10 @@ describe('highlightBackground', () => {
     expect(highlightBackground('#ffffff')).toBe('rgba(0,0,0,0.12)');
   });
 });
+
+it('includes the full reading area above and below an off-centre reading line', () => {
+  const low = visibleLineRange(100, 800, 900, 100, 20, 200);
+  expect(low.first).toBeLessThanOrEqual(65);
+  const high = visibleLineRange(100, 200, 900, 100, 20, 200);
+  expect(high.last).toBeGreaterThanOrEqual(135);
+});

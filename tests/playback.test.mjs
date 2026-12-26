@@ -232,3 +232,26 @@ test('a 300 word script shows 15:00 at 20 wpm and 2:30 at 120 wpm', async (t) =>
     document.querySelector('.progress-time').textContent.includes('2:30 '),
   );
 });
+
+test('a short script is visible at its starting position', async (t) => {
+  const { screen } = await setup(t, 'Привет');
+  const visible = await screen.locator('.line.active').evaluate((line) => {
+    const rect = line.getBoundingClientRect();
+    return line.contains(
+      document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+    );
+  });
+  assert.equal(visible, true);
+});
+
+test('moving the reading line does not start playback', async (t) => {
+  const { screen } = await setup(t, script, { showReadingLine: true });
+  const rect = await screen.locator('.reading-line').boundingBox();
+  await screen.mouse.move(150, rect.y + 1);
+  await screen.mouse.down();
+  await screen.mouse.move(150, rect.y - 40, { steps: 5 });
+  await screen.mouse.up();
+  const state = await getState(screen);
+  assert.ok(state.settings.readingLinePos < 60);
+  assert.equal(state.playing, false);
+});

@@ -55,8 +55,8 @@ export function visibleLineRange(
 ): { first: number; last: number } {
   const lastIdx = Math.max(0, lineCount - 1);
   if (lineCount <= 0) return { first: 0, last: 0 };
-  const linesAbove = Math.ceil((bottomStart - readingY) / lineH);
-  const linesBelow = Math.ceil((readingY - topGap) / lineH);
+  const linesAbove = Math.max(0, Math.ceil((readingY - topGap) / lineH));
+  const linesBelow = Math.max(0, Math.ceil((bottomStart - readingY) / lineH));
   return {
     first: clamp(idx - linesAbove - BUFFER, 0, lastIdx),
     last: clamp(idx + linesBelow + BUFFER, 0, lastIdx),

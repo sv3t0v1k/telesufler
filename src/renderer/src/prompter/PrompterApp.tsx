@@ -388,9 +388,11 @@ export function PrompterApp(): React.JSX.Element {
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
   }, [api]);
 
@@ -447,17 +449,15 @@ export function PrompterApp(): React.JSX.Element {
           cursor: settings.showReadingLine ? 'row-resize' : 'default',
           pointerEvents: settings.showReadingLine ? 'auto' : 'none',
         }}
+        onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => {
-          if (!settings.showReadingLine) {
-            api.patchState({ settings: { ...settings, showReadingLine: true } });
-            return;
-          }
+          e.currentTarget.setPointerCapture(e.pointerId);
           rlDraggingRef.current = true;
           e.preventDefault();
           e.stopPropagation();
         }}
       />
-      <div className="prompter-content" style={{ height: totalH + topGapPx + bottomGapPx }}>
+      <div className="prompter-content">
         <div ref={contentRef} className="prompter-lines">
           {visibleItems.map(({ i, line }) => {
             const isEmpty = line.text.length === 0;

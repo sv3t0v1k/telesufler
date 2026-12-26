@@ -74,6 +74,7 @@ body {
 
 /* Линия чтения — тонкий ориентир на экране суфлера */
 .reading-line {
+  touch-action: none;
   position: absolute;
   left: 0;
   right: 0;
