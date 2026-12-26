@@ -58,6 +58,7 @@ export interface PrompterState {
   text: string | FormattedSegment[];
   settings: AppSettings;
   playing: boolean;
+  reverse: boolean;
   scrollPx: number;
   maxScroll: number;
   prompterOpen: boolean;
@@ -84,6 +85,7 @@ export interface ScrollReport {
   scrollPx: number;
   maxScroll: number;
   viewportW: number;
+  viewportH: number;
   pxPerSec: number;
 }
 

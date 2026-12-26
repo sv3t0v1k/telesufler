@@ -1,5 +1,7 @@
+import { useControls } from '../lib/useControls';
+import { controlPatch } from '../lib/controls';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_SETTINGS, MAX_WPM, toSegments, type PrompterState } from '@shared/types';
+import { DEFAULT_SETTINGS, toSegments, type PrompterState } from '@shared/types';
 import { getApi } from '../api';
 import { scrollSpeed } from '../lib/timing';
 import { breakLines, type LineInfo } from '../lib/measure';
@@ -21,6 +23,7 @@ export function PrompterApp(): React.JSX.Element {
     seekId: -1,
     settings: { ...DEFAULT_SETTINGS },
     playing: false,
+    reverse: false,
     scrollPx: 0,
     maxScroll: 0,
     prompterOpen: true,
@@ -41,6 +44,7 @@ export function PrompterApp(): React.JSX.Element {
   const wakeRef = useRef<(() => void) | null>(null);
   const activeIdxRef = useRef(-1);
 
+  const positionRef = useRef(0);
   const pxPerSecRef = useRef(0);
   const maxScrollRef = useRef(0);
   const bottomStartRef = useRef(0);
@@ -186,7 +190,7 @@ export function PrompterApp(): React.JSX.Element {
       const dt = Math.min((now - last) / 1000, 0.05);
       last = now;
       const s = stateRef.current;
-      const target = s.playing ? pxPerSecRef.current : 0;
+      const target = s.playing ? pxPerSecRef.current * (s.reverse ? -1 : 1) : 0;
 
       // Плавное ускорение и торможение (профессиональный "плавный старт")
       const k = 1 - Math.exp(-dt * 6);
@@ -241,11 +245,9 @@ export function PrompterApp(): React.JSX.Element {
       }
       pos = clamp(pos + speed * dt, 0, maxScrollRef.current);
 
-      // Автостоп: доехали до конца текста (maxScroll===0 — текст весь на экране,
-      // двигаться некуда — сразу останавливаем, иначе rAF крутился бы вечно)
-      if (s.playing && (pos >= maxScrollRef.current || target === 0)) {
-        api.patchState({ playing: false });
-      }
+      positionRef.current = pos;
+      const atEnd = s.reverse ? pos <= 0 : pos >= maxScrollRef.current;
+      if (atEnd && s.playing) speed = 0;
 
       if (el) {
         el.style.transform = `translate3d(0, ${bottomStartRef.current - pos}px, 0) ${mirrorRef.current ? 'scaleX(-1)' : ''}`;
@@ -281,9 +283,13 @@ export function PrompterApp(): React.JSX.Element {
           scrollPx: pos,
           maxScroll: maxScrollRef.current,
           viewportW: Math.round(viewportRef.current.w),
+          viewportH: Math.round(viewportRef.current.h),
           pxPerSec: pxPerSecRef.current,
         });
       }
+
+      // Сначала отправляем конечную позицию, затем подтверждаем остановку.
+      if (s.playing && (atEnd || target === 0)) api.patchState({ playing: false });
 
       // Виртуализация: видимый диапазон вокруг АКТИВНОЙ строки (idx уже
       // ограничен длиной текста), а не вокруг pos — иначе в конце текста
@@ -328,44 +334,14 @@ export function PrompterApp(): React.JSX.Element {
   }, [api]);
 
   // ------------------------------------------------------------------
-  // Шорткаты окна суфлера (работают при фокусе на нём)
   useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      const s = stateRef.current;
-      if (e.code === 'Space') {
-        e.preventDefault();
-        if (s.playing) {
-          api.patchState({ playing: false });
-        } else if (s.countdown !== null && s.countdown > 0) {
-          api.patchState({ countdown: null });
-        } else if (s.settings.countdown > 0) {
-          api.patchState({ countdown: s.settings.countdown });
-        } else {
-          api.patchState({ playing: true });
-        }
-      } else if (e.code === 'Escape') {
-        e.preventDefault();
-        if (s.countdown !== null && s.countdown > 0) {
-          api.patchState({ countdown: null });
-        } else {
-          api.closePrompter();
-        }
-      } else if (e.code === 'ArrowUp') {
-        e.preventDefault();
-        api.patchState({ settings: { ...s.settings, wpm: Math.min(MAX_WPM, s.settings.wpm + 1) } });
-      } else if (e.code === 'ArrowDown') {
-        e.preventDefault();
-        api.patchState({ settings: { ...s.settings, wpm: Math.max(1, s.settings.wpm - 1) } });
-      } else if (e.code === 'Home') {
-        e.preventDefault();
-        api.patchState({ scrollPx: 0, playing: false, countdown: null });
-      } else if (e.code === 'End') {
-        e.preventDefault();
-        api.patchState({ scrollPx: maxScrollRef.current, playing: false, countdown: null });
-      }
+    const escape = (event: KeyboardEvent) => {
+      if (event.code !== 'Escape') return;
+      if (stateRef.current.countdown !== null) api.patchState({ countdown: null });
+      else api.closePrompter();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
   }, [api]);
 
   // Перетаскивание линии чтения мышью / пальцем
@@ -411,6 +387,20 @@ export function PrompterApp(): React.JSX.Element {
   }, [api]);
 
   // ------------------------------------------------------------------
+  useControls((action, amount) => {
+    if (action === 'play') return togglePlay();
+    api.patchState(
+      controlPatch(
+        action,
+        stateRef.current,
+        positionRef.current,
+        maxScrollRef.current,
+        pxPerSecRef.current,
+        amount,
+      ),
+    );
+  }, true);
+
   // Видимые строки. visibleRange может быть устаревшим на один кадр после резкой
   // смены шрифта (число строк переноса изменилось) — пропускаем вышедшие за пределы.
   const visibleItems: { i: number; line: LineInfo }[] = [];

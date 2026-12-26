@@ -54,6 +54,7 @@ export function sanitizePatch(
   } else if (Array.isArray(p.text)) {
     out.text = p.text.slice(0, 200_000);
   }
+  if (typeof p.reverse === 'boolean') out.reverse = p.reverse;
   if (typeof p.playing === 'boolean') out.playing = p.playing;
   if (typeof p.locked === 'boolean') out.locked = p.locked;
   if (p.scriptPositions !== undefined && p.scriptPositions !== null) {

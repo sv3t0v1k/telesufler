@@ -39,6 +39,7 @@ const FALLBACK_STATE: PrompterState = {
   seekId: 0,
   settings: { ...DEFAULT_SETTINGS },
   playing: false,
+  reverse: false,
   scrollPx: 0,
   maxScroll: 0,
   prompterOpen: false,
@@ -168,6 +169,7 @@ function updateState(patch: Partial<PrompterState>): void {
       text,
       scrollPx: restoredScroll,
       maxScroll: 0,
+      reverse: false,
       playing: patch.playing ?? false,
       countdown: patch.countdown ?? null,
       scriptPositions: positions,
@@ -560,7 +562,13 @@ function registerIpc(): void {
     // Только текущий экран и последняя команда. Старый кадр не отменит «Стоп».
     if (event.sender !== prompterWindow?.webContents || report?.seekId !== state.seekId) return;
     if (
-      ![report.scrollPx, report.maxScroll, report.viewportW, report.pxPerSec].every(Number.isFinite)
+      ![
+        report.scrollPx,
+        report.maxScroll,
+        report.viewportW,
+        report.viewportH,
+        report.pxPerSec,
+      ].every(Number.isFinite)
     )
       return;
     const maxScroll = Math.max(0, report.maxScroll);
@@ -593,7 +601,7 @@ if (!gotLock) {
   app.whenReady().then(() => {
     // Окно суфлера и воспроизведение не восстанавливаются после перезапуска:
     // сбрасываем «призрак» окна и автозапуск прокрутки.
-    state = { ...state, prompterOpen: false, playing: false, countdown: null };
+    state = { ...state, prompterOpen: false, playing: false, reverse: false, countdown: null };
     persist();
 
     registerIpc();

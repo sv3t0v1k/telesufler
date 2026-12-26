@@ -1,3 +1,6 @@
+import { useControls } from '../lib/useControls';
+import { controlPatch } from '../lib/controls';
+import { ControllerPanel } from './ControllerPanel';
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
   DEFAULT_SETTINGS,
@@ -104,6 +107,7 @@ export function OperatorApp(): React.JSX.Element {
     seekId: 0,
     settings: { ...DEFAULT_SETTINGS },
     playing: false,
+    reverse: false,
     scrollPx: 0,
     maxScroll: 0,
     prompterOpen: false,
@@ -112,6 +116,7 @@ export function OperatorApp(): React.JSX.Element {
     locked: false,
     scriptPositions: {},
   });
+  const [tab, setTab] = useState('Сценарий');
   const [draft, setDraft] = useState('');
   const [loaded, setLoaded] = useState(false);
   const busy = state.playing || state.countdown !== null;
@@ -126,6 +131,7 @@ export function OperatorApp(): React.JSX.Element {
     scrollPx: 0,
     maxScroll: 0,
     viewportW: 0,
+    viewportH: 0,
     pxPerSec: 0,
   });
   // Локальная оценка maxScroll в px суфлера (пока суфлер закрыт и отчётов нет)
@@ -368,7 +374,7 @@ export function OperatorApp(): React.JSX.Element {
   const progress = effectiveMax > 0 ? Math.min(1, Math.max(0, displayPx / effectiveMax)) : 0;
   const words = draft.trim() ? draft.trim().split(/\s+/).length : 0;
   const estMinutes = state.settings.wpm > 0 ? words / state.settings.wpm : 0;
-  const remainingPx = effectiveMax - displayPx;
+  const remainingPx = state.reverse ? displayPx : effectiveMax - displayPx;
   const remainingSeconds = synced && scroll.pxPerSec > 0 ? remainingPx / scroll.pxPerSec : 0;
 
   useEffect(() => {
@@ -411,7 +417,7 @@ export function OperatorApp(): React.JSX.Element {
   };
 
   const stop = (): void => {
-    patch({ playing: false, scrollPx: 0, countdown: null });
+    patch({ playing: false, reverse: false, scrollPx: 0, countdown: null });
   };
 
   const toEnd = (): void => {
@@ -452,36 +458,21 @@ export function OperatorApp(): React.JSX.Element {
     [patch, effectiveMax],
   );
 
-  // Шорткаты оператора: Space, стрелки, Cmd+Enter, Home/End.
-  // Используем ref, чтобы обработчик регистрировался один раз.
-  const keysRef = useRef({
-    patch,
-    patchSettings,
-    applyText,
-    togglePlay,
-    stop,
-    undo,
-    redo,
-    locked,
-    handleImport,
+  const controls = useControls((action, amount) => {
+    if (action === 'play') return togglePlay();
+    patch(controlPatch(action, state, displayPx, effectiveMax, scroll.pxPerSec, amount));
   });
-  keysRef.current = {
-    patch,
-    patchSettings,
-    applyText,
-    togglePlay,
-    stop,
-    undo,
-    redo,
-    locked,
-    handleImport,
-  };
+
+  const commands = { applyText, stop, undo, redo, locked, handleImport };
+  const keysRef = useRef(commands);
+  keysRef.current = commands;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       const tag = (document.activeElement?.tagName ?? '').toLowerCase();
       const inField = tag === 'textarea' || tag === 'input' || tag === 'select';
       const mod = e.metaKey || e.ctrlKey;
+      if (inField && document.activeElement !== textareaRef.current) return;
 
       if (e.code === 'KeyZ' && mod && !e.shiftKey) {
         // Cmd/Ctrl+Z — отмена
@@ -504,12 +495,14 @@ export function OperatorApp(): React.JSX.Element {
       if (e.code === 'KeyF' && mod) {
         // Cmd/Ctrl+F — открыть поиск
         e.preventDefault();
+        setTab('Сценарий');
         setSearchVisible((v) => !v);
         return;
       }
       if (e.code === 'KeyH' && mod) {
         // Cmd/Ctrl+H — открыть поиск с заменой
         e.preventDefault();
+        setTab('Сценарий');
         setSearchVisible(true);
         setReplaceVisible(true);
         return;
@@ -528,29 +521,11 @@ export function OperatorApp(): React.JSX.Element {
       }
       if (inField) return;
 
-      if (e.code === 'Space') {
-        e.preventDefault();
-        keysRef.current.togglePlay();
-      } else if (e.code === 'Escape') {
-        e.preventDefault();
-        keysRef.current.stop();
-      } else if (e.code === 'ArrowUp') {
-        e.preventDefault();
-        keysRef.current.patchSettings({ wpm: Math.min(MAX_WPM, state.settings.wpm + 1) });
-      } else if (e.code === 'ArrowDown') {
-        e.preventDefault();
-        keysRef.current.patchSettings({ wpm: Math.max(1, state.settings.wpm - 1) });
-      } else if (e.code === 'Home') {
-        e.preventDefault();
-        keysRef.current.stop();
-      } else if (e.code === 'End') {
-        e.preventDefault();
-        keysRef.current.patch({ playing: false, scrollPx: effectiveMax, countdown: null });
-      }
+      if (e.code === 'Escape') keysRef.current.stop();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [state.settings.wpm, effectiveMax]);
+  }, []);
 
   return (
     <div className="operator">
@@ -563,192 +538,433 @@ export function OperatorApp(): React.JSX.Element {
           </span>
         </div>
 
-        <div className="section editor-section">
-          <div className="section-head">
-            <h2>Сценарий</h2>
-            <div className="actions">
-              <button
-                className="btn ghost"
-                disabled={busy || !loaded}
-                onClick={() => patch({ locked: !state.locked })}
-                title={locked ? 'Разблокировать редактирование' : 'Заблокировать редактирование'}
-              >
-                {locked ? '🔒' : '🔓'}
-              </button>
-              <button
-                className="btn ghost"
-                onClick={handleImport}
-                disabled={importing || locked}
-                title="DOCX, PDF, RTF, TXT, MD (Cmd/Ctrl+O)"
-              >
-                {importing ? 'Читаем…' : 'Импорт'}
-              </button>
-              <button
-                className="btn primary"
-                onClick={applyText}
-                disabled={!textIsChanged || locked}
-              >
-                Применить {textIsChanged ? '●' : ''}
-              </button>
-            </div>
-            <kbd title="Cmd/Ctrl+Enter">⌘⏎</kbd>
-          </div>
-          {searchVisible && (
-            <div className="search-panel">
-              <div className="search-row">
-                <input
-                  type="text"
-                  className="search-input"
-                  placeholder="Найти..."
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setSearchMatchCount(countMatches(draft, e.target.value));
-                    setSearchMatchIndex(e.target.value ? 1 : 0);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      navigateMatch(e.shiftKey ? -1 : 1);
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      closeSearch();
-                    }
-                  }}
-                  autoFocus
-                />
-                <span className="search-counter">
-                  {searchQuery ? `${searchMatchIndex}/${searchMatchCount}` : '0/0'}
-                </span>
+        <nav className="studio-tabs">
+          {['Сценарий', 'Настройки', 'Пульт'].map((name) => (
+            <button
+              key={name}
+              aria-pressed={tab === name}
+              onClick={() => {
+                controls.setLearn(null);
+                setTab(name);
+              }}
+            >
+              {name}
+            </button>
+          ))}
+        </nav>
+        <div className="stack" hidden={tab !== 'Сценарий'}>
+          <div className="section editor-section">
+            <div className="section-head">
+              <h2>Сценарий</h2>
+              <div className="actions">
                 <button
                   className="btn ghost"
-                  onClick={() => navigateMatch(-1)}
-                  disabled={!searchQuery}
+                  disabled={busy || !loaded}
+                  onClick={() => patch({ locked: !state.locked })}
+                  title={locked ? 'Разблокировать редактирование' : 'Заблокировать редактирование'}
                 >
-                  ↑
+                  {locked ? '🔒' : '🔓'}
                 </button>
                 <button
                   className="btn ghost"
-                  onClick={() => navigateMatch(1)}
-                  disabled={!searchQuery}
+                  onClick={handleImport}
+                  disabled={importing || locked}
+                  title="DOCX, PDF, RTF, TXT, MD (Cmd/Ctrl+O)"
                 >
-                  ↓
+                  {importing ? 'Читаем…' : 'Импорт'}
                 </button>
                 <button
-                  className="btn ghost"
-                  onClick={() => setReplaceVisible(!replaceVisible)}
-                  title="Заменить (Cmd/Ctrl+H)"
+                  className="btn primary"
+                  onClick={applyText}
+                  disabled={!textIsChanged || locked}
                 >
-                  +
-                </button>
-                <button className="btn ghost" onClick={closeSearch}>
-                  ✕
+                  Применить {textIsChanged ? '●' : ''}
                 </button>
               </div>
-              {replaceVisible && (
+              <kbd title="Cmd/Ctrl+Enter">⌘⏎</kbd>
+            </div>
+            {searchVisible && (
+              <div className="search-panel">
                 <div className="search-row">
                   <input
                     type="text"
                     className="search-input"
-                    placeholder="Заменить на..."
-                    value={replaceQuery}
-                    onChange={(e) => setReplaceQuery(e.target.value)}
-                    autoFocus={replaceVisible}
+                    placeholder="Найти..."
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setSearchMatchCount(countMatches(draft, e.target.value));
+                      setSearchMatchIndex(e.target.value ? 1 : 0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        navigateMatch(e.shiftKey ? -1 : 1);
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        closeSearch();
+                      }
+                    }}
+                    autoFocus
                   />
+                  <span className="search-counter">
+                    {searchQuery ? `${searchMatchIndex}/${searchMatchCount}` : '0/0'}
+                  </span>
                   <button
                     className="btn ghost"
-                    onClick={replaceOne}
-                    disabled={locked || !searchQuery}
+                    onClick={() => navigateMatch(-1)}
+                    disabled={!searchQuery}
                   >
-                    Заменить
+                    ↑
                   </button>
                   <button
                     className="btn ghost"
-                    onClick={replaceAll}
-                    disabled={locked || !searchQuery}
+                    onClick={() => navigateMatch(1)}
+                    disabled={!searchQuery}
                   >
-                    Все
+                    ↓
+                  </button>
+                  <button
+                    className="btn ghost"
+                    onClick={() => setReplaceVisible(!replaceVisible)}
+                    title="Заменить (Cmd/Ctrl+H)"
+                  >
+                    +
+                  </button>
+                  <button className="btn ghost" onClick={closeSearch}>
+                    ✕
                   </button>
                 </div>
-              )}
+                {replaceVisible && (
+                  <div className="search-row">
+                    <input
+                      type="text"
+                      className="search-input"
+                      placeholder="Заменить на..."
+                      value={replaceQuery}
+                      onChange={(e) => setReplaceQuery(e.target.value)}
+                      autoFocus={replaceVisible}
+                    />
+                    <button
+                      className="btn ghost"
+                      onClick={replaceOne}
+                      disabled={locked || !searchQuery}
+                    >
+                      Заменить
+                    </button>
+                    <button
+                      className="btn ghost"
+                      onClick={replaceAll}
+                      disabled={locked || !searchQuery}
+                    >
+                      Все
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            <textarea
+              ref={textareaRef}
+              className="script-input"
+              placeholder="Вставьте текст сценария или нажмите «Импорт» — поддерживаются DOCX, PDF, RTF, TXT…"
+              value={draft}
+              onChange={(e) => {
+                if (locked) return;
+                const newText = e.target.value;
+                setDraft(newText);
+                pushHistory(newText);
+              }}
+              readOnly={locked}
+              maxLength={MAX_TEXT_LENGTH}
+              spellCheck={false}
+            />
+            <div className="stats-row">
+              <span>{words} слов</span>
+              <span>
+                ≈ {estMinutes.toFixed(1)} мин при {state.settings.wpm} слов/мин
+              </span>
             </div>
-          )}
-          <textarea
-            ref={textareaRef}
-            className="script-input"
-            placeholder="Вставьте текст сценария или нажмите «Импорт» — поддерживаются DOCX, PDF, RTF, TXT…"
-            value={draft}
-            onChange={(e) => {
-              if (locked) return;
-              const newText = e.target.value;
-              setDraft(newText);
-              pushHistory(newText);
-            }}
-            readOnly={locked}
-            maxLength={MAX_TEXT_LENGTH}
-            spellCheck={false}
-          />
-          <div className="stats-row">
-            <span>{words} слов</span>
-            <span>
-              ≈ {estMinutes.toFixed(1)} мин при {state.settings.wpm} слов/мин
-            </span>
+          </div>
+
+          <div className="section">
+            <div className="section-head">
+              <h2>Содержание</h2>
+            </div>
+            <OutlineNav
+              text={liveText}
+              onJumpToOffset={(offset) => {
+                // Преобразуем charOffset в приблизительный scrollPx
+                const ratio = liveText.length > 0 ? offset / liveText.length : 0;
+                const targetPx = ratio * effectiveMax;
+                seekTo(targetPx);
+              }}
+            />
           </div>
         </div>
-
-        <div className="section">
-          <div className="section-head">
-            <h2>Содержание</h2>
+        <div className="stack" hidden={tab !== 'Настройки'}>
+          <div className="section">
+            <div className="section-head">
+              <h2>Текст</h2>
+              <span className="value">{state.settings.fontSize}px</span>
+            </div>
+            <label className="field">
+              <span>Размер</span>
+              <input
+                type="range"
+                min={18}
+                max={140}
+                step={2}
+                value={state.settings.fontSize}
+                onChange={(e) => patchSettings({ fontSize: Number(e.target.value) })}
+              />
+            </label>
+            <label className="field">
+              <span>Межстрочный</span>
+              <input
+                type="range"
+                min={1.1}
+                max={2.2}
+                step={0.1}
+                value={state.settings.lineHeight}
+                onChange={(e) => patchSettings({ lineHeight: Number(e.target.value) })}
+              />
+            </label>
+            <label className="field">
+              <span>Шрифт</span>
+              <select
+                value={state.settings.fontFamily}
+                onChange={(e) => patchSettings({ fontFamily: e.target.value })}
+              >
+                {FONT_OPTIONS.map((f) => (
+                  <option key={f.label} value={f.value}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
-          <OutlineNav
-            text={liveText}
-            onJumpToOffset={(offset) => {
-              // Преобразуем charOffset в приблизительный scrollPx
-              const ratio = liveText.length > 0 ? offset / liveText.length : 0;
-              const targetPx = ratio * effectiveMax;
-              seekTo(targetPx);
-            }}
-          />
+
+          <div className="section">
+            <div className="section-head">
+              <h2>Зона экрана</h2>
+            </div>
+            <div className="preset-group">
+              <button
+                type="button"
+                className={`preset-btn ${activePreset === 'top' ? 'active' : ''}`}
+                onClick={() => {
+                  patchSettings(PRESETS.top);
+                  setActivePreset('top');
+                }}
+              >
+                Строка сверху
+              </button>
+              <button
+                type="button"
+                className={`preset-btn ${activePreset === 'center' ? 'active' : ''}`}
+                onClick={() => {
+                  patchSettings(PRESETS.center);
+                  setActivePreset('center');
+                }}
+              >
+                По центру
+              </button>
+              <button
+                type="button"
+                className={`preset-btn ${activePreset === 'bottom' ? 'active' : ''}`}
+                onClick={() => {
+                  patchSettings(PRESETS.bottom);
+                  setActivePreset('bottom');
+                }}
+              >
+                Строка снизу
+              </button>
+            </div>
+            <ScreenZoneScheme
+              readingLinePos={state.settings.readingLinePos}
+              topMargin={state.settings.topMargin}
+              bottomMargin={state.settings.bottomMargin}
+            />
+            <label className="field">
+              <span>
+                Позиция строки <small>{state.settings.readingLinePos}%</small>
+              </span>
+              <input
+                type="range"
+                min={20}
+                max={90}
+                value={state.settings.readingLinePos}
+                onChange={(e) => {
+                  patchSettings({ readingLinePos: Number(e.target.value) });
+                  setActivePreset(null);
+                }}
+              />
+            </label>
+            <label className="field">
+              <span>
+                Поле сверху <small>{state.settings.topMargin}%</small>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={40}
+                value={state.settings.topMargin}
+                onChange={(e) => {
+                  patchSettings({ topMargin: Number(e.target.value) });
+                  setActivePreset(null);
+                }}
+              />
+            </label>
+            <label className="field">
+              <span>
+                Поле снизу <small>{state.settings.bottomMargin}%</small>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={60}
+                value={state.settings.bottomMargin}
+                onChange={(e) => {
+                  patchSettings({ bottomMargin: Number(e.target.value) });
+                  setActivePreset(null);
+                }}
+              />
+            </label>
+          </div>
+
+          <div className="section">
+            <div className="section-head">
+              <h2>Оформление</h2>
+            </div>
+            <label className="field">
+              <span>Тема</span>
+              <select
+                value={[state.settings.textColor, state.settings.backgroundColor].join('|')}
+                onChange={(e) => {
+                  const [text, bg] = e.target.value.split('|');
+                  patchSettings({ textColor: text, backgroundColor: bg });
+                }}
+              >
+                {THEME_OPTIONS.map((t) => (
+                  <option key={t.label} value={`${t.value.text}|${t.value.bg}`}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={state.settings.highlightLine}
+                onChange={(e) => patchSettings({ highlightLine: e.target.checked })}
+              />
+              <span>Подсветка строки</span>
+            </label>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={state.settings.showReadingLine}
+                onChange={(e) => patchSettings({ showReadingLine: e.target.checked })}
+              />
+              <span>Линия чтения</span>
+            </label>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={state.settings.mirror}
+                onChange={(e) => patchSettings({ mirror: e.target.checked })}
+              />
+              <span>Зеркалирование (для прайзера)</span>
+            </label>
+          </div>
+
+          <div className="section">
+            <div className="section-head">
+              <h2>Окно суфлера</h2>
+              <span className={state.prompterOpen ? 'status ok' : 'status off'}>
+                {state.prompterOpen ? 'открыто' : 'закрыто'}
+              </span>
+            </div>
+            {state.prompterMode === 'window' && (
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  checked={state.settings.alwaysOnTop}
+                  onChange={(e) => patchSettings({ alwaysOnTop: e.target.checked })}
+                />
+                <span>Поверх всех окон</span>
+              </label>
+            )}
+            <div className="row">
+              <button className="btn ghost" onClick={() => api.checkForUpdates()}>
+                Проверить обновления
+              </button>
+            </div>
+          </div>
         </div>
-
-        <div className="section">
-          <div className="section-head">
-            <h2>Транспорт</h2>
-          </div>
+        {tab === 'Пульт' && <ControllerPanel controls={controls} />}
+      </aside>
+      <main className="preview-zone" data-playing={state.playing}>
+        <header className="monitor">
+          {' '}
           <label className="field">
-            <span>Обратный отсчёт</span>
+            <span>Режим</span>
             <select
-              value={state.settings.countdown}
-              onChange={(e) => patchSettings({ countdown: Number(e.target.value) })}
+              value={state.prompterMode}
+              onChange={(e) => {
+                const mode = e.target.value as 'fullscreen' | 'window';
+                patch({ prompterMode: mode });
+                // Если суфлер открыт — пересоздаём окно в новом режиме
+                if (state.prompterOpen) openPrompter(mode);
+              }}
             >
-              <option value={0}>Выкл</option>
-              <option value={3}>3 сек</option>
-              <option value={5}>5 сек</option>
+              <option value="fullscreen">Во весь экран</option>
+              <option value="window">В окне</option>
             </select>
           </label>
-          <div className="transport">
-            <button className="btn big play" onClick={togglePlay} title="Пробел">
-              {state.countdown !== null && state.countdown > 0
-                ? `${state.countdown}…`
-                : state.playing
-                  ? '⏸ Пауза'
-                  : textIsChanged
-                    ? '▶ С черновика'
-                    : '▶ Пуск'}
-            </button>
-            <button className="btn big ghost" onClick={stop} title="Стоп и в начало">
-              ⏮ Стоп
-            </button>
+          <label className="field">
+            <span>Монитор</span>
+            <select
+              value={selectedDisplay ?? ''}
+              onChange={(e) => {
+                const id = Number(e.target.value);
+                setSelectedDisplay(id);
+                if (state.prompterOpen) api.openPrompter(id, state.prompterMode);
+              }}
+            >
+              {displays.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.primary ? '★ ' : ''}
+                  {d.label} ({d.bounds.width}×{d.bounds.height})
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="row">
+            {!state.prompterOpen ? (
+              <button
+                className="btn primary"
+                onClick={() => openPrompter()}
+                disabled={selectedDisplay == null}
+              >
+                {state.prompterMode === 'window' ? 'Открыть в окне' : 'Открыть на экране →→'}
+              </button>
+            ) : (
+              <button className="btn danger" onClick={closePrompter}>
+                Закрыть суфлер
+              </button>
+            )}
           </div>
-          <div className="transport">
-            <button className="btn ghost" onClick={stop} disabled={displayPx <= 0} title="Home">
-              ⏪ В начало
-            </button>
-            <button className="btn ghost" onClick={toEnd} disabled={effectiveMax <= 0} title="End">
-              В конец ⏩
-            </button>
-          </div>
-
+        </header>
+        <PreviewPane
+          state={state}
+          scroll={scroll}
+          prompterOpen={state.prompterOpen}
+          onSeek={seekTo}
+          onLocalMaxScroll={setLocalMax}
+          segments={published}
+        />
+        <div className="deck">
           <div className="progress">
             <div className="progress-track">
               <div className="progress-fill" style={{ width: `${progress * 100}%` }} />
@@ -771,278 +987,67 @@ export function OperatorApp(): React.JSX.Element {
               title="Позиция текста"
             />
           </div>
-        </div>
-
-        <div className="section">
-          <div className="section-head">
-            <h2>Скорость</h2>
-            <span className="value">
-              {state.settings.wpm} <small>слов/мин</small>
-            </span>
-          </div>
-          <input
-            type="range"
-            min={1}
-            max={MAX_WPM}
-            step={1}
-            value={state.settings.wpm}
-            onChange={(e) => patchSettings({ wpm: Number(e.target.value) })}
-          />
-        </div>
-
-        <div className="section">
-          <div className="section-head">
-            <h2>Текст</h2>
-            <span className="value">{state.settings.fontSize}px</span>
-          </div>
-          <label className="field">
-            <span>Размер</span>
-            <input
-              type="range"
-              min={18}
-              max={140}
-              step={2}
-              value={state.settings.fontSize}
-              onChange={(e) => patchSettings({ fontSize: Number(e.target.value) })}
-            />
-          </label>
-          <label className="field">
-            <span>Межстрочный</span>
-            <input
-              type="range"
-              min={1.1}
-              max={2.2}
-              step={0.1}
-              value={state.settings.lineHeight}
-              onChange={(e) => patchSettings({ lineHeight: Number(e.target.value) })}
-            />
-          </label>
-          <label className="field">
-            <span>Шрифт</span>
-            <select
-              value={state.settings.fontFamily}
-              onChange={(e) => patchSettings({ fontFamily: e.target.value })}
-            >
-              {FONT_OPTIONS.map((f) => (
-                <option key={f.label} value={f.value}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <div className="section">
-          <div className="section-head">
-            <h2>Зона экрана</h2>
-          </div>
-          <div className="preset-group">
-            <button
-              type="button"
-              className={`preset-btn ${activePreset === 'top' ? 'active' : ''}`}
-              onClick={() => {
-                patchSettings(PRESETS.top);
-                setActivePreset('top');
-              }}
-            >
-              Строка сверху
+          <div className="transport">
+            <button className="btn big play" onClick={togglePlay} title="Пробел">
+              {state.countdown !== null && state.countdown > 0
+                ? `${state.countdown}…`
+                : state.playing
+                  ? '⏸ Пауза'
+                  : textIsChanged
+                    ? '▶ С черновика'
+                    : '▶ Пуск'}
+            </button>
+            <button className="btn big ghost" onClick={stop} title="Стоп и в начало">
+              ■ Стоп
             </button>
             <button
-              type="button"
-              className={`preset-btn ${activePreset === 'center' ? 'active' : ''}`}
-              onClick={() => {
-                patchSettings(PRESETS.center);
-                setActivePreset('center');
-              }}
+              className="btn reverse"
+              aria-label="Обратный ход"
+              aria-pressed={state.reverse}
+              onClick={() => patch({ reverse: !state.reverse })}
             >
-              По центру
+              ↶ Назад
             </button>
-            <button
-              type="button"
-              className={`preset-btn ${activePreset === 'bottom' ? 'active' : ''}`}
-              onClick={() => {
-                patchSettings(PRESETS.bottom);
-                setActivePreset('bottom');
-              }}
-            >
-              Строка снизу
+            <button className="btn ghost" onClick={stop} disabled={displayPx <= 0} title="Home">
+              |‹ В начало
+            </button>
+            <button className="btn ghost" onClick={toEnd} disabled={effectiveMax <= 0} title="End">
+              В конец ›|
             </button>
           </div>
-          <ScreenZoneScheme
-            readingLinePos={state.settings.readingLinePos}
-            topMargin={state.settings.topMargin}
-            bottomMargin={state.settings.bottomMargin}
-          />
-          <label className="field">
-            <span>
-              Позиция строки <small>{state.settings.readingLinePos}%</small>
-            </span>
-            <input
-              type="range"
-              min={20}
-              max={90}
-              value={state.settings.readingLinePos}
-              onChange={(e) => {
-                patchSettings({ readingLinePos: Number(e.target.value) });
-                setActivePreset(null);
-              }}
-            />
-          </label>
-          <label className="field">
-            <span>
-              Поле сверху <small>{state.settings.topMargin}%</small>
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={40}
-              value={state.settings.topMargin}
-              onChange={(e) => {
-                patchSettings({ topMargin: Number(e.target.value) });
-                setActivePreset(null);
-              }}
-            />
-          </label>
-          <label className="field">
-            <span>
-              Поле снизу <small>{state.settings.bottomMargin}%</small>
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={60}
-              value={state.settings.bottomMargin}
-              onChange={(e) => {
-                patchSettings({ bottomMargin: Number(e.target.value) });
-                setActivePreset(null);
-              }}
-            />
-          </label>
-        </div>
 
-        <div className="section">
-          <div className="section-head">
-            <h2>Оформление</h2>
-          </div>
-          <label className="field">
-            <span>Тема</span>
-            <select
-              value={[state.settings.textColor, state.settings.backgroundColor].join('|')}
-              onChange={(e) => {
-                const [text, bg] = e.target.value.split('|');
-                patchSettings({ textColor: text, backgroundColor: bg });
-              }}
-            >
-              {THEME_OPTIONS.map((t) => (
-                <option key={t.label} value={`${t.value.text}|${t.value.bg}`}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={state.settings.highlightLine}
-              onChange={(e) => patchSettings({ highlightLine: e.target.checked })}
-            />
-            <span>Подсветка строки</span>
-          </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={state.settings.showReadingLine}
-              onChange={(e) => patchSettings({ showReadingLine: e.target.checked })}
-            />
-            <span>Линия чтения</span>
-          </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={state.settings.mirror}
-              onChange={(e) => patchSettings({ mirror: e.target.checked })}
-            />
-            <span>Зеркалирование (для прайзера)</span>
-          </label>
-        </div>
-
-        <div className="section">
-          <div className="section-head">
-            <h2>Окно суфлера</h2>
-            <span className={state.prompterOpen ? 'status ok' : 'status off'}>
-              {state.prompterOpen ? 'открыто' : 'закрыто'}
-            </span>
-          </div>
-          <label className="field">
-            <span>Режим</span>
-            <select
-              value={state.prompterMode}
-              onChange={(e) => {
-                const mode = e.target.value as 'fullscreen' | 'window';
-                patch({ prompterMode: mode });
-                // Если суфлер открыт — пересоздаём окно в новом режиме
-                if (state.prompterOpen) openPrompter(mode);
-              }}
-            >
-              <option value="fullscreen">Во весь экран</option>
-              <option value="window">В окне</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>Монитор</span>
-            <select
-              value={selectedDisplay ?? ''}
-              onChange={(e) => setSelectedDisplay(Number(e.target.value))}
-            >
-              {displays.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.primary ? '★ ' : ''}
-                  {d.label} ({d.bounds.width}×{d.bounds.height})
-                </option>
-              ))}
-            </select>
-          </label>
-          {state.prompterMode === 'window' && (
-            <label className="toggle">
-              <input
-                type="checkbox"
-                checked={state.settings.alwaysOnTop}
-                onChange={(e) => patchSettings({ alwaysOnTop: e.target.checked })}
-              />
-              <span>Поверх всех окон</span>
-            </label>
-          )}
-          <div className="row">
-            {!state.prompterOpen ? (
-              <button
-                className="btn primary"
-                onClick={() => openPrompter()}
-                disabled={selectedDisplay == null}
+          <div className="speed-row">
+            {' '}
+            <label className="field">
+              <span>Обратный отсчёт</span>
+              <select
+                value={state.settings.countdown}
+                onChange={(e) => patchSettings({ countdown: Number(e.target.value) })}
               >
-                {state.prompterMode === 'window' ? 'Открыть в окне' : 'Открыть на экране →→'}
-              </button>
-            ) : (
-              <button className="btn danger" onClick={closePrompter}>
-                Закрыть суфлер
-              </button>
-            )}
+                <option value={0}>Выкл</option>
+                <option value={3}>3 сек</option>
+                <option value={5}>5 сек</option>
+              </select>
+            </label>
+            <div className="tempo" title="Прокрутите колесо для изменения скорости">
+              {' '}
+              <div className="section-head">
+                <h2>Скорость</h2>
+                <span className="value">
+                  {state.settings.wpm} <small>слов/мин</small>
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={MAX_WPM}
+                step={1}
+                value={state.settings.wpm}
+                onChange={(e) => patchSettings({ wpm: Number(e.target.value) })}
+              />
+            </div>
           </div>
-          <div className="row">
-            <button className="btn ghost" onClick={() => api.checkForUpdates()}>
-              Проверить обновления
-            </button>
-          </div>
-        </div>
-      </aside>
-      <main className="preview-zone">
-        <PreviewPane
-          state={state}
-          scroll={scroll}
-          prompterOpen={state.prompterOpen}
-          onSeek={seekTo}
-          onLocalMaxScroll={setLocalMax}
-          segments={published}
-        />
+        </div>{' '}
       </main>
       {toast && <div className="toast">{toast}</div>}
       {sessionStats && (

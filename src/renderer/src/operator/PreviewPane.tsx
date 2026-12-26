@@ -71,12 +71,12 @@ export function PreviewPane({
 
   const { settings } = state;
 
-  // Экран превью: 16:9 внутри доступного пространства
+  const aspect = scroll.viewportH > 0 ? scroll.viewportW / scroll.viewportH : 16 / 9;
   let sw = box.w;
-  let sh = (box.w * 9) / 16;
+  let sh = box.w / aspect;
   if (sh > box.h) {
     sh = box.h;
-    sw = (box.h * 16) / 9;
+    sw = box.h * aspect;
   }
 
   const winW = prompterW ?? sw / PREVIEW_SCALE_FALLBACK;

@@ -22,6 +22,7 @@ function buildFallback() {
     seekId: 0,
     settings: { ...DEFAULT_SETTINGS },
     playing: false,
+    reverse: false,
     scrollPx: 0,
     maxScroll: 0,
     prompterOpen: true,

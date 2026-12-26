@@ -255,3 +255,60 @@ test('moving the reading line does not start playback', async (t) => {
   assert.ok(state.settings.readingLinePos < 60);
   assert.equal(state.playing, false);
 });
+
+test('reverse runs back to zero, stops, then Home restores forward direction', async (t) => {
+  const { operator, screen } = await setup(t, 'Привет', { wpm: 40 });
+  await operator.getByTitle('End', { exact: true }).click();
+  await screen.keyboard.press('r');
+  await operator.waitForFunction(
+    () =>
+      document.querySelector('[aria-label="Обратный ход"]')?.getAttribute('aria-pressed') ===
+      'true',
+  );
+  await operator.locator('.play').click();
+  await operator.waitForFunction(
+    () =>
+      Number(document.querySelector('.seek').value) > 5 &&
+      +document.querySelector('.seek').value < +document.querySelector('.seek').max - 10,
+  );
+  await screen.locator('.playback-indicator.active').waitFor({ state: 'hidden' });
+  await operator.waitForFunction(() => document.querySelector('.seek').value === '0');
+  await operator.getByTitle('Стоп и в начало').click();
+  assert.equal((await getState(operator)).reverse, false);
+});
+
+test('pedal and preview wheel change tempo without interrupting playback', async (t) => {
+  const { operator, screen } = await setup(t);
+  await screen.keyboard.press('PageDown');
+  await screen.locator('.playback-indicator.active').waitFor();
+  await operator.locator('.preview').dispatchEvent('wheel', { deltaY: -120 });
+  await operator.waitForFunction(
+    async () => (await window.prompterApi.getState()).settings.wpm > 20,
+  );
+  assert.equal((await getState(operator)).playing, true);
+  await operator.keyboard.press('PageDown');
+  await screen.locator('.playback-indicator.active').waitFor({ state: 'hidden' });
+});
+
+test('learned keyboard and MIDI controls operate the same transport', async (t) => {
+  const { operator, screen } = await setup(t);
+  await operator.getByRole('button', { name: 'Пульт', exact: true }).click();
+  await operator.getByRole('button', { name: 'Назначить клавишу' }).click();
+  await operator.keyboard.press('F8');
+  await operator.keyboard.press('F8');
+  await screen.locator('.playback-indicator.active').waitFor();
+  await operator.evaluate(() => {
+    window.port = { id: 'pedal', name: 'Педаль', state: 'connected' };
+    Object.defineProperty(navigator, 'requestMIDIAccess', {
+      value: async () => ({ inputs: new Map([['pedal', window.port]]) }),
+    });
+  });
+  await operator.getByText('Подключить MIDI', { exact: true }).click();
+  await operator.getByText('Назначить MIDI', { exact: true }).click();
+  const note = () =>
+    operator.evaluate(() => window.port.onmidimessage({ data: new Uint8Array([144, 48, 100]) }));
+  await note();
+  assert.equal((await getState(operator)).playing, true);
+  await note();
+  await screen.locator('.playback-indicator.active').waitFor({ state: 'hidden' });
+});
