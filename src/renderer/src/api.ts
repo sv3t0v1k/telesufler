@@ -19,6 +19,7 @@ let cachedSingleton: ReturnType<typeof buildFallback> | null = null;
 function buildFallback() {
   const local: PrompterState = {
     text: '',
+    seekId: 0,
     settings: { ...DEFAULT_SETTINGS },
     playing: false,
     scrollPx: 0,
@@ -34,13 +35,15 @@ function buildFallback() {
   const scrollListeners: Array<(r: ScrollReport) => void> = [];
 
   const patchState = (patch: Partial<PrompterState>): void => {
-    if (patch.text !== undefined) {
-      local.text = patch.text;
-      local.scrollPx = 0;
-      local.maxScroll = 0;
+    if (patch.text !== undefined && patch.text !== local.text) {
+      Object.assign(local, { scrollPx: 0, maxScroll: 0, playing: false, countdown: null });
+      local.seekId++;
+    }
+    Object.assign(local, patch);
+    if (patch.scrollPx !== undefined) {
+      local.seekId++;
       local.playing = false;
-    } else {
-      Object.assign(local, patch);
+      local.countdown = null;
     }
     listeners.forEach((cb) => cb({ ...local }));
   };

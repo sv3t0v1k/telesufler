@@ -1,11 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  DEFAULT_SETTINGS,
-  MAX_WPM,
-  toSegments,
-  type FormattedSegment,
-  type PrompterState,
-} from '@shared/types';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { DEFAULT_SETTINGS, MAX_WPM, toSegments, type PrompterState } from '@shared/types';
 import { getApi } from '../api';
 import { scrollSpeed } from '../lib/timing';
 import { breakLines, type LineInfo } from '../lib/measure';
@@ -24,6 +18,7 @@ export function PrompterApp(): React.JSX.Element {
   const api = getApi();
   const [state, setState] = useState<PrompterState>({
     text: '',
+    seekId: -1,
     settings: { ...DEFAULT_SETTINGS },
     playing: false,
     scrollPx: 0,
@@ -113,7 +108,7 @@ export function PrompterApp(): React.JSX.Element {
       offViewport();
       ro.disconnect();
     };
-  }, []);
+  }, [api]);
 
   // Обратный отсчёт: тикает раз в секунду, при достижении 0 — запускает прокрутку
   useEffect(() => {
@@ -127,27 +122,18 @@ export function PrompterApp(): React.JSX.Element {
       }
     }, 1000);
     return () => clearTimeout(timer);
-  }, [state.countdown]);
+  }, [state.countdown, api]);
 
-  // Внешняя перемотка (слайдер / стоп из операторского окна) и пробуждение
-  // движка: прыжок обрабатывается в rAF-цикле, поэтому если он остановлен —
-  // его нужно разбудить. Важно: НЕ прыгать при смене only playing — отчёты
-  // позиции не пишутся в state.scrollPx, поэтому автостоп (playing:false) не
-  // должен сбрасывать позицию в 0.
-  const appliedScrollRef = useRef<number | null>(null);
-  const appliedTextRef = useRef<string | FormattedSegment[] | null>(null);
-  // Будильник: geometryKey добирает fontSize/lineHeight/поля/размер окна — даже
-  // на паузе движок проснётся и пересчитает transform/активную строку/диапазон.
-  useEffect(() => {
-    if (appliedScrollRef.current !== state.scrollPx || appliedTextRef.current !== state.text) {
-      appliedScrollRef.current = state.scrollPx;
-      appliedTextRef.current = state.text;
-      jumpRef.current = state.scrollPx;
-    }
+  // Обновление позиции в отчёте не является командой перемотки.
+  useLayoutEffect(() => {
+    jumpRef.current = stateRef.current.scrollPx;
     wakeRef.current?.();
-  }, [state.scrollPx, state.text, state.playing, geometryKey]);
+  }, [state.seekId]);
 
-  // ------------------------------------------------------------------
+  useEffect(() => {
+    wakeRef.current?.();
+  }, [state.playing]);
+
   const { settings, text } = state;
   const lineH = settings.fontSize * settings.lineHeight;
   lineHRef.current = lineH;
@@ -207,17 +193,12 @@ export function PrompterApp(): React.JSX.Element {
       speed += (target - speed) * k;
       if (!s.playing && Math.abs(speed) < 0.05) speed = 0;
 
-      if (jumpRef.current !== null) {
-        pos = clamp(jumpRef.current, 0, maxScrollRef.current);
+      const jump = jumpRef.current;
+      if (jump !== null) {
+        pos = clamp(jump, 0, maxScrollRef.current);
         jumpRef.current = null;
         speed = 0;
-        lastReport = 0; // прыжок мгновенный — форсируем отчёт позиции
-        api.reportScroll({
-          scrollPx: pos,
-          maxScroll: maxScrollRef.current,
-          viewportW: Math.round(viewportRef.current.w),
-          pxPerSec: pxPerSecRef.current,
-        });
+        reportPending.current = true;
       }
 
       // Смена раскладки (шрифт/поля/ширина/текст): строки переносились заново.
@@ -238,7 +219,7 @@ export function PrompterApp(): React.JSX.Element {
         prev.readingY !== geom.readingY ||
         prev.bottomStart !== geom.bottomStart;
       if (geomChanged) {
-        if (pos > 0 && prev && prev.lines.length > 0) {
+        if (jump === null && pos > 0 && prev && prev.lines.length > 0) {
           const anchor = charAnchorAtLines(
             prev.lines,
             prev.lineH,
@@ -254,13 +235,7 @@ export function PrompterApp(): React.JSX.Element {
             geom.bottomStart,
             maxScrollRef.current,
           );
-          lastReport = 0;
-          api.reportScroll({
-            scrollPx: pos,
-            maxScroll: maxScrollRef.current,
-            viewportW: Math.round(viewportRef.current.w),
-            pxPerSec: pxPerSecRef.current,
-          });
+          reportPending.current = true;
         }
         prevGeomRef.current = geom;
       }
@@ -302,6 +277,7 @@ export function PrompterApp(): React.JSX.Element {
         reportPending.current = false;
         lastReport = now;
         api.reportScroll({
+          seekId: s.seekId,
           scrollPx: pos,
           maxScroll: maxScrollRef.current,
           viewportW: Math.round(viewportRef.current.w),
@@ -349,8 +325,7 @@ export function PrompterApp(): React.JSX.Element {
       cancelAnimationFrame(raf);
       wakeRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [api]);
 
   // ------------------------------------------------------------------
   // Шорткаты окна суфлера (работают при фокусе на нём)
@@ -383,19 +358,15 @@ export function PrompterApp(): React.JSX.Element {
         api.patchState({ settings: { ...s.settings, wpm: Math.max(1, s.settings.wpm - 1) } });
       } else if (e.code === 'Home') {
         e.preventDefault();
-        jumpRef.current = 0;
-        wakeRef.current?.();
-        api.patchState({ playing: false });
+        api.patchState({ scrollPx: 0, playing: false, countdown: null });
       } else if (e.code === 'End') {
         e.preventDefault();
-        jumpRef.current = maxScrollRef.current;
-        wakeRef.current?.();
-        api.patchState({ playing: false });
+        api.patchState({ scrollPx: maxScrollRef.current, playing: false, countdown: null });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [api]);
 
   // Перетаскивание линии чтения мышью / пальцем
   useEffect(() => {
@@ -421,7 +392,7 @@ export function PrompterApp(): React.JSX.Element {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, []);
+  }, [api]);
 
   // Клик в любом месте окна суфлера — пауза (удобно на площадке)
   const togglePlay = useCallback(() => {
@@ -435,7 +406,7 @@ export function PrompterApp(): React.JSX.Element {
     } else {
       api.patchState({ playing: true });
     }
-  }, []);
+  }, [api]);
 
   // ------------------------------------------------------------------
   // Видимые строки. visibleRange может быть устаревшим на один кадр после резкой

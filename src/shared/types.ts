@@ -53,6 +53,8 @@ export function segmentsToRaw(segments: FormattedSegment[]): string {
 }
 
 export interface PrompterState {
+  // Меняется при каждой явной перемотке, включая повторный переход на тот же пиксель.
+  seekId: number;
   text: string | FormattedSegment[];
   settings: AppSettings;
   playing: boolean;
@@ -78,6 +80,7 @@ export const MAX_TEXT_LENGTH = 200_000;
 export const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
 
 export interface ScrollReport {
+  seekId: number;
   scrollPx: number;
   maxScroll: number;
   viewportW: number;

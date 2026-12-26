@@ -1,0 +1,234 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, writeFile, rm, realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import electron from 'electron';
+import { _electron } from 'playwright-core';
+
+const script = 'Один два три четыре пять. '.repeat(3).trim();
+const getState = (page) => page.evaluate(() => window.prompterApi.getState());
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function setup(t, text = script, settings = {}) {
+  const profile = await mkdtemp(join(tmpdir(), 'telesufler-test-'));
+  let app;
+  t.after(async () => {
+    await app?.close();
+    await rm(profile, { recursive: true, force: true });
+  });
+  await writeFile(
+    join(profile, 'prompter-state.json'),
+    JSON.stringify({
+      text,
+      settings: { wpm: 20, ...settings },
+      prompterMode: 'window',
+    }),
+  );
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.ELECTRON_RENDERER_URL;
+  app = await _electron.launch({
+    executablePath: electron,
+    args: ['--user-data-dir=' + profile, '.'],
+    env,
+    timeout: 15000,
+  });
+
+  const dir = await app.evaluate(({ app }) => app.getPath('userData'));
+  assert.equal(await realpath(dir), await realpath(profile));
+  const operator = await app.firstWindow();
+  operator.setDefaultTimeout(5000);
+  await operator.getByText('Открыть в окне', { exact: true }).waitFor();
+  const open = async () => {
+    const next = app.waitForEvent('window', { timeout: 5000 });
+    await operator.getByText('Открыть в окне', { exact: true }).click();
+    const screen = await next;
+    screen.setDefaultTimeout(5000);
+    await screen.locator('.line.active').waitFor();
+    await operator.waitForFunction(() =>
+      document.querySelector('.progress-time').textContent.includes('осталось'),
+    );
+    return screen;
+  };
+  return { operator, screen: await open(), open, profile };
+}
+
+test('15 words at 20 wpm take 45 seconds, including after changing font size', async (t) => {
+  const { operator, screen } = await setup(t);
+  const remaining = operator.locator('.progress-time');
+  assert.match(await remaining.innerText(), /0:45 /);
+  await operator.evaluate(async () => {
+    const api = window.prompterApi;
+    const { settings } = await api.getState();
+    api.patchState({ settings: { ...settings, fontSize: 90 } });
+  });
+  await screen.waitForFunction(() => document.querySelector('.line').style.fontSize === '90px');
+  await delay(150);
+  assert.match(await remaining.innerText(), /0:45 /);
+});
+
+test('Stop and Home rewind after playback even with the previous seek at zero', async (t) => {
+  const { operator, screen } = await setup(t);
+  const initial = await screen.locator('.prompter-lines').evaluate((el) => el.style.transform);
+  for (const title of ['Стоп и в начало', 'Home']) {
+    await operator.locator('.play').click();
+    await operator.waitForFunction(() => Number(document.querySelector('.seek').value) > 5);
+    await operator.getByTitle(title, { exact: true }).click();
+    await operator.waitForFunction(() => document.querySelector('.seek').value === '0');
+    // Окна рисуют независимо. Проверяем подтверждение перемотки на самом экране.
+    await screen.waitForFunction(
+      (start) => document.querySelector('.prompter-lines').style.transform === start,
+      initial,
+      { timeout: 1500 },
+    );
+    assert.equal((await getState(operator)).playing, false);
+  }
+});
+
+test('immediate Play publishes the draft once and stays running past autosave', async (t) => {
+  const { operator, screen } = await setup(t);
+  await operator.locator('textarea').fill('Новая редакция. ' + script);
+  await operator.locator('.play').click();
+  await delay(600);
+  assert.equal((await getState(operator)).playing, true);
+  assert.match(await screen.locator('.prompter-lines').innerText(), /Новая/);
+  assert.equal(await operator.locator('textarea').isEditable(), false);
+  await operator.locator('.play').click();
+  await operator.waitForFunction(() => !document.querySelector('textarea').readOnly);
+});
+
+test('autosave keeps edits off the live screen and its preview until Apply', async (t) => {
+  const { operator, screen } = await setup(t);
+  await operator.locator('textarea').fill('Черновик');
+  await delay(550);
+  assert.equal(await operator.evaluate(() => localStorage.getItem('telesufler:draft')), 'Черновик');
+  assert.equal((await getState(operator)).text, script);
+  assert.match(await operator.locator('.preview-lines').innerText(), /Один/);
+  await operator.getByRole('button', { name: /Применить/ }).click();
+  await screen.getByText('Черновик', { exact: true }).waitFor();
+});
+
+test('closing the screen pauses playback and reopening restores the reported position', async (t) => {
+  const { operator, screen, open } = await setup(t);
+  await operator.locator('.play').click();
+  await operator.waitForFunction(() => Number(document.querySelector('.seek').value) > 10);
+  await Promise.all([
+    screen.waitForEvent('close', { timeout: 5000 }),
+    operator.getByText('Закрыть суфлер', { exact: true }).click(),
+  ]);
+  const state = await getState(operator);
+  assert.equal(state.playing, false);
+  assert.ok(state.scrollPx > 0);
+  const reopened = await open();
+  await reopened.waitForFunction(
+    (px) =>
+      Math.abs(
+        innerHeight * 0.7 -
+          new DOMMatrix(getComputedStyle(document.querySelector('.prompter-lines')).transform).m42 -
+          px,
+      ) < 1,
+    state.scrollPx,
+  );
+});
+
+test('Home cancels a pending countdown', async (t) => {
+  const { operator } = await setup(t, script, { countdown: 3 });
+  await operator.locator('.play').click();
+  await operator.waitForFunction(() => document.querySelector('.play').textContent.includes('3'));
+  await operator.keyboard.press('Home');
+  await operator.waitForFunction(() => !document.querySelector('textarea').readOnly);
+  assert.equal((await getState(operator)).countdown, null);
+});
+
+test('one word at 20 wpm actually stops after about three seconds', async (t) => {
+  const { operator, screen } = await setup(t, 'Привет');
+  await operator.locator('.play').click();
+  await screen.locator('.playback-indicator.active').waitFor();
+  const start = Date.now();
+  await screen.locator('.playback-indicator.active').waitFor({ state: 'hidden', timeout: 5000 });
+  assert.ok(Math.abs(Date.now() - start - 3000) < 800);
+  await operator.waitForFunction(() =>
+    document.querySelector('.progress-label').textContent.includes('100%'),
+  );
+});
+
+test('paused speed changes recalculate the remaining time without moving the text', async (t) => {
+  const { operator, screen } = await setup(t);
+  await operator.getByTitle('End', { exact: true }).click();
+  await operator.waitForFunction(() =>
+    document.querySelector('.progress-label').textContent.includes('100%'),
+  );
+  await screen.keyboard.press('Home');
+  await operator.waitForFunction(() => document.querySelector('.seek').value === '0');
+  await screen.keyboard.press('ArrowUp');
+  await operator.waitForFunction(() =>
+    document.querySelector('.progress-time').textContent.includes('0:43'),
+  );
+  assert.equal((await getState(operator)).scrollPx, 0);
+});
+
+test('the last settings change in a burst reaches disk', async (t) => {
+  const { operator, profile } = await setup(t);
+  await operator.evaluate(async () => {
+    const api = window.prompterApi;
+    const { settings } = await api.getState();
+    api.patchState({ settings: { ...settings, wpm: 24 } });
+    api.patchState({ settings: { ...settings, wpm: 36 } });
+  });
+  await delay(550);
+  const saved = JSON.parse(await readFile(join(profile, 'prompter-state.json'), 'utf8'));
+  assert.equal(saved.settings.wpm, 36);
+});
+
+test('starting from the operator with an empty draft never leaves the player running', async (t) => {
+  const { operator } = await setup(t);
+  await operator.locator('textarea').fill('   ');
+  await operator.locator('.play').focus();
+  await operator.keyboard.press('Space');
+  await operator.getByText('Сценарий пуст').waitFor();
+  assert.equal((await getState(operator)).playing, false);
+});
+
+test('a late position report cannot undo Stop', async (t) => {
+  const { operator, screen } = await setup(t);
+  const old = await getState(operator);
+  await operator.getByTitle('Стоп и в начало').click();
+  await screen.evaluate(
+    (seekId) =>
+      window.prompterApi.reportScroll({
+        seekId,
+        scrollPx: 250,
+        maxScroll: 500,
+        viewportW: 1280,
+        pxPerSec: 10,
+      }),
+    old.seekId,
+  );
+  assert.equal((await getState(screen)).scrollPx, 0);
+  await delay(150);
+  assert.equal(await operator.locator('.seek').inputValue(), '0');
+});
+
+test('operator cannot replace a playing script through a delayed patch', async (t) => {
+  const { operator, screen } = await setup(t);
+  await operator.locator('.play').click();
+  await screen.locator('.playback-indicator.active').waitFor();
+  await operator.evaluate(() => window.prompterApi.patchState({ text: 'Опоздавшая правка' }));
+  const state = await getState(operator);
+  assert.equal(state.text, script);
+  assert.equal(state.playing, true);
+});
+
+test('a 300 word script shows 15:00 at 20 wpm and 2:30 at 120 wpm', async (t) => {
+  const { operator } = await setup(t, (script + ' ').repeat(20));
+  assert.match(await operator.locator('.progress-time').innerText(), /15:00 /);
+  await operator.evaluate(async () => {
+    const api = window.prompterApi;
+    const { settings } = await api.getState();
+    api.patchState({ settings: { ...settings, wpm: 120 } });
+  });
+  await operator.waitForFunction(() =>
+    document.querySelector('.progress-time').textContent.includes('2:30 '),
+  );
+});

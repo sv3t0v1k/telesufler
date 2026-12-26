@@ -36,6 +36,7 @@ const STORE_BAK = `${STORE_PATH}.bak`;
 
 const FALLBACK_STATE: PrompterState = {
   text: '',
+  seekId: 0,
   settings: { ...DEFAULT_SETTINGS },
   playing: false,
   scrollPx: 0,
@@ -82,7 +83,7 @@ function writeStateAtomically(filePath: string, data: string): void {
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let dirty = false;
 
-function persist(state: PrompterState): void {
+function persist(): void {
   dirty = true;
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
@@ -137,7 +138,15 @@ function broadcast(): void {
 }
 
 function updateState(patch: Partial<PrompterState>): void {
-  if (patch.text !== undefined && patch.text !== state.text) {
+  const changedText = patch.text !== undefined && patch.text !== state.text;
+  if (changedText || patch.scrollPx !== undefined) {
+    patch.seekId = state.seekId + 1;
+  }
+  if (patch.scrollPx !== undefined) {
+    patch.playing = false;
+    patch.countdown = null;
+  }
+  if (changedText && patch.text !== undefined) {
     // При смене текста сбрасываем транспорт в начало, остальные поля патча
     // (например, settings) применяем целиком — не теряем их.
     const { text, ...rest } = patch;
@@ -159,13 +168,17 @@ function updateState(patch: Partial<PrompterState>): void {
       text,
       scrollPx: restoredScroll,
       maxScroll: 0,
-      playing: false,
+      playing: patch.playing ?? false,
+      countdown: patch.countdown ?? null,
       scriptPositions: positions,
     };
   } else {
     state = { ...state, ...patch };
   }
-  persist(state);
+  if (!state.prompterOpen) {
+    state = { ...state, playing: false, countdown: null };
+  }
+  persist();
   broadcast();
 }
 
@@ -368,16 +381,20 @@ function createPrompterWindow(displayId: number | null, mode: 'fullscreen' | 'wi
     if (prompterWindow === win) {
       prompterWindow = null;
       prompterWindowMode = null;
-      const patch: Partial<PrompterState> = { prompterOpen: false };
+      const patch: Partial<PrompterState> = {
+        prompterOpen: false,
+        playing: false,
+        countdown: null,
+      };
       if (windowBoundsOnClose) patch.prompterWindowBounds = windowBoundsOnClose;
       state = { ...state, ...patch };
-      persist(state);
+      persist();
       broadcast();
     }
   });
 
   state = { ...state, prompterOpen: true };
-  persist(state);
+  persist();
   broadcast();
 }
 
@@ -505,8 +522,16 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.on('state:patch', (_event, patch) => {
-    updateState(sanitizePatch(patch));
+  ipcMain.on('state:patch', (event, patch) => {
+    if (
+      event.sender !== operatorWindow?.webContents &&
+      event.sender !== prompterWindow?.webContents
+    )
+      return;
+    const clean = sanitizePatch(patch, state.settings);
+    if (clean.text !== undefined && (state.playing || state.countdown !== null || state.locked))
+      return;
+    updateState(clean);
   });
 
   ipcMain.on(
@@ -531,17 +556,19 @@ function registerIpc(): void {
     prompterWindow?.close();
   });
 
-  ipcMain.on('prompter:scroll', (_event, report: ScrollReport) => {
-    // Отчёт идёт только в операторское окно (прогресс-бар), НЕ в общее состояние:
-    // иначе эхо-цикл дёргал бы позицию при каждом тике движка.
-    if (report && typeof report === 'object') {
-      operatorWindow?.webContents?.send('scroll-report', {
-        scrollPx: Number.isFinite(report.scrollPx) ? report.scrollPx : 0,
-        maxScroll: Number.isFinite(report.maxScroll) ? report.maxScroll : 0,
-        viewportW: Number.isFinite(report.viewportW) ? report.viewportW : 0,
-        pxPerSec: Number.isFinite(report.pxPerSec) ? report.pxPerSec : 0,
-      });
-    }
+  ipcMain.on('prompter:scroll', (event, report: ScrollReport) => {
+    // Только текущий экран и последняя команда. Старый кадр не отменит «Стоп».
+    if (event.sender !== prompterWindow?.webContents || report?.seekId !== state.seekId) return;
+    if (
+      ![report.scrollPx, report.maxScroll, report.viewportW, report.pxPerSec].every(Number.isFinite)
+    )
+      return;
+    const maxScroll = Math.max(0, report.maxScroll);
+    const scrollPx = Math.max(0, Math.min(report.scrollPx, maxScroll));
+    // Храним позицию для паузы, смены текста и повторного открытия без эха в движок.
+    state = { ...state, scrollPx, maxScroll };
+    dirty = true;
+    operatorWindow?.webContents.send('scroll-report', { ...report, scrollPx, maxScroll });
   });
 
   ipcMain.handle('updates:check', () => {
@@ -566,8 +593,8 @@ if (!gotLock) {
   app.whenReady().then(() => {
     // Окно суфлера и воспроизведение не восстанавливаются после перезапуска:
     // сбрасываем «призрак» окна и автозапуск прокрутки.
-    state = { ...state, prompterOpen: false, playing: false };
-    persist(state);
+    state = { ...state, prompterOpen: false, playing: false, countdown: null };
+    persist();
 
     registerIpc();
     createOperatorWindow();

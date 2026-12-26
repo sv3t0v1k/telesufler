@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
   DEFAULT_SETTINGS,
   MAX_WPM,
+  MAX_TEXT_LENGTH,
   toSegments,
   segmentsToRaw,
   type PrompterState,
@@ -100,6 +101,7 @@ export function OperatorApp(): React.JSX.Element {
   const api = getApi();
   const [state, setState] = useState<PrompterState>({
     text: '',
+    seekId: 0,
     settings: { ...DEFAULT_SETTINGS },
     playing: false,
     scrollPx: 0,
@@ -111,9 +113,16 @@ export function OperatorApp(): React.JSX.Element {
     scriptPositions: {},
   });
   const [draft, setDraft] = useState('');
+  const [loaded, setLoaded] = useState(false);
+  const busy = state.playing || state.countdown !== null;
+  const locked = !loaded || state.locked || busy;
+  const published = useMemo(() => toSegments(state.text), [state.text]);
+  const liveText = useMemo(() => segmentsToRaw(published), [published]);
+  const textIsChanged = draft !== liveText;
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [selectedDisplay, setSelectedDisplay] = useState<number | null>(null);
   const [scroll, setScroll] = useState<ScrollReport>({
+    seekId: -1,
     scrollPx: 0,
     maxScroll: 0,
     viewportW: 0,
@@ -132,7 +141,7 @@ export function OperatorApp(): React.JSX.Element {
   const [replaceQuery, setReplaceQuery] = useState('');
   const [searchMatchCount, setSearchMatchCount] = useState(0);
   const [searchMatchIndex, setSearchMatchIndex] = useState(0);
-  const [sessionStart, setSessionStart] = useState<number | null>(null);
+  const sessionStart = useRef<number | null>(null);
   const [sessionStats, setSessionStats] = useState<{
     estMinutes: number;
     actualSeconds: number;
@@ -270,7 +279,10 @@ export function OperatorApp(): React.JSX.Element {
       setState(s);
       const raw =
         typeof s.text === 'string' ? s.text : segmentsToRaw(Array.isArray(s.text) ? s.text : []);
-      setDraft(localStorage.getItem(DRAFT_KEY) ?? raw);
+      const initial = localStorage.getItem(DRAFT_KEY) ?? raw;
+      setDraft(initial);
+      setHistory([initial]);
+      setLoaded(true);
     });
     const off = api.onState((s) => {
       setState(s);
@@ -308,65 +320,32 @@ export function OperatorApp(): React.JSX.Element {
       offUpdateProgress();
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
-  }, [showToast]);
+  }, [api, showToast]);
 
-  // Автосохранение черновика + синхронизация с суфлером
+  // Черновик не попадает на экран без явного действия оператора.
   useEffect(() => {
-    const t = setTimeout(() => {
+    if (!loaded) return;
+    const save = () => {
       try {
         localStorage.setItem(DRAFT_KEY, draft);
       } catch {
-        // переполнение localStorage — не критично
+        showToast('Не удалось сохранить черновик');
       }
-      // Автоматическая синхронизация текста с суфлером
-      const current =
-        typeof state.text === 'string'
-          ? state.text
-          : segmentsToRaw(Array.isArray(state.text) ? state.text : []);
-      if (draft !== current) {
-        patch({ text: draft });
-      }
-    }, 300);
-    return () => clearTimeout(t);
-  }, [draft]);
+    };
+    const timer = setTimeout(save, 300);
+    window.addEventListener('pagehide', save);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pagehide', save);
+    };
+  }, [draft, loaded, showToast]);
 
-  // Отслеживание сессии чтения
-  const prevPlayingRef = useRef(false);
-  useEffect(() => {
-    const wasPlaying = prevPlayingRef.current;
-    prevPlayingRef.current = state.playing;
-
-    if (!wasPlaying && state.playing) {
-      // Начало воспроизведения
-      setSessionStart(Date.now());
-      setSessionStats(null);
-    } else if (wasPlaying && !state.playing && sessionStart) {
-      // Окончание воспроизведения — показать статистику
-      const actualSeconds = (Date.now() - sessionStart) / 1000;
-      const readWords = draft.trim().split(/\s+/).length;
-      const avgWpm = actualSeconds > 0 ? (readWords / actualSeconds) * 60 : 0;
-      const estMinutes = state.settings.wpm > 0 ? readWords / state.settings.wpm : 0;
-
-      // Показываем статистику только если прочитали больше 50% текста
-      const readRatio = effectiveMax > 0 ? displayPx / effectiveMax : 0;
-      if (readRatio > 0.5) {
-        setSessionStats({ estMinutes, actualSeconds, avgWpm });
-      }
-    }
-  }, [state.playing]);
-
-  // Автоблокировка при воспроизведении или обратном отсчёте
-  useEffect(() => {
-    const shouldLock = state.playing || (state.countdown !== null && state.countdown > 0);
-    if (shouldLock && !state.locked) {
-      patch({ locked: true });
-    }
-  }, [state.playing, state.countdown]);
-
-  const patch = useCallback((p: Partial<PrompterState>) => {
-    setState((prev) => ({ ...prev, ...p }));
-    api.patchState(p);
-  }, []);
+  const patch = useCallback(
+    (p: Partial<PrompterState>) => {
+      api.patchState(p);
+    },
+    [api],
+  );
 
   const patchSettings = useCallback(
     (next: Partial<PrompterState['settings']>) => {
@@ -377,15 +356,10 @@ export function OperatorApp(): React.JSX.Element {
   );
 
   // ------------------------------------------------------------------
-  const textIsChanged =
-    draft !==
-    (typeof state.text === 'string'
-      ? state.text
-      : segmentsToRaw(Array.isArray(state.text) ? state.text : []));
   // Синхронизация из отчётов суфлера применима ТОЛЬКО пока суфлер открыт;
   // после закрытия окна свежих отчётов нет, и scroll держит устаревший
   // максимум — переключаемся на локальный режим.
-  const synced = state.prompterOpen && scroll.maxScroll > 0;
+  const synced = state.prompterOpen && scroll.seekId === state.seekId && scroll.maxScroll > 0;
   // Действующий максимум скролла: отчёты суфлера, либо локальная оценка
   const effectiveMax = synced ? scroll.maxScroll : localMax;
   // Позиция для слайдера/прогресса: отчёты суфлера (открыт), либо
@@ -397,14 +371,27 @@ export function OperatorApp(): React.JSX.Element {
   const remainingPx = effectiveMax - displayPx;
   const remainingSeconds = synced && scroll.pxPerSec > 0 ? remainingPx / scroll.pxPerSec : 0;
 
-  const applyText = useCallback((): void => {
-    const current =
-      typeof state.text === 'string'
-        ? state.text
-        : segmentsToRaw(Array.isArray(state.text) ? state.text : []);
-    if (draft === current) return;
-    patch({ text: draft });
-  }, [draft, state.text, patch]);
+  useEffect(() => {
+    if (state.playing && sessionStart.current === null) {
+      sessionStart.current = Date.now();
+      setSessionStats(null);
+    } else if (!state.playing && sessionStart.current !== null) {
+      const actualSeconds = (Date.now() - sessionStart.current) / 1000;
+      sessionStart.current = null;
+      if (synced && progress >= 1 && actualSeconds > 0) {
+        const readWords = liveText.trim().split(/\s+/).length;
+        setSessionStats({
+          actualSeconds,
+          estMinutes: readWords / state.settings.wpm,
+          avgWpm: (readWords * 60) / actualSeconds,
+        });
+      }
+    }
+  }, [state.playing, state.settings.wpm, synced, progress, liveText]);
+
+  const applyText = (): void => {
+    if (!locked && textIsChanged) patch({ text: draft });
+  };
 
   const togglePlay = (): void => {
     if (state.playing) {
@@ -412,11 +399,14 @@ export function OperatorApp(): React.JSX.Element {
     } else if (state.countdown !== null && state.countdown > 0) {
       // Во время отсчёта — отмена
       patch({ countdown: null });
-    } else if (state.settings.countdown > 0) {
-      // Запускаем обратный отсчёт
-      patch({ countdown: state.settings.countdown });
-    } else {
-      patch({ playing: true });
+    } else if (!state.prompterOpen) {
+      showToast('Сначала откройте окно суфлера');
+    } else if (loaded && !importing) {
+      if (!draft.trim()) return showToast('Сценарий пуст');
+      if (textIsChanged && locked) return showToast('Разблокируйте и примените сценарий');
+      // Один IPC-переход исключает запуск старой версии и отложенный сброс.
+      const countdown = state.settings.countdown || null;
+      patch({ ...(textIsChanged ? { text: draft } : {}), playing: countdown === null, countdown });
     }
   };
 
@@ -424,15 +414,12 @@ export function OperatorApp(): React.JSX.Element {
     patch({ playing: false, scrollPx: 0, countdown: null });
   };
 
-  const toStart = (): void => {
-    patch({ playing: false, scrollPx: 0, countdown: null });
-  };
-
   const toEnd = (): void => {
-    patch({ playing: false, scrollPx: effectiveMax });
+    patch({ playing: false, scrollPx: effectiveMax, countdown: null });
   };
 
   const handleImport = async (): Promise<void> => {
+    if (locked || importing) return;
     setImporting(true);
     try {
       const res = await api.importText();
@@ -460,15 +447,35 @@ export function OperatorApp(): React.JSX.Element {
   const seekTo = useCallback(
     (px: number) => {
       const limit = Math.max(0, effectiveMax);
-      patch({ scrollPx: Math.min(Math.max(0, px), limit), playing: false });
+      patch({ scrollPx: Math.min(Math.max(0, px), limit), playing: false, countdown: null });
     },
     [patch, effectiveMax],
   );
 
   // Шорткаты оператора: Space, стрелки, Cmd+Enter, Home/End.
   // Используем ref, чтобы обработчик регистрировался один раз.
-  const keysRef = useRef({ patch, patchSettings, applyText, togglePlay, stop, undo, redo });
-  keysRef.current = { patch, patchSettings, applyText, togglePlay, stop, undo, redo };
+  const keysRef = useRef({
+    patch,
+    patchSettings,
+    applyText,
+    togglePlay,
+    stop,
+    undo,
+    redo,
+    locked,
+    handleImport,
+  });
+  keysRef.current = {
+    patch,
+    patchSettings,
+    applyText,
+    togglePlay,
+    stop,
+    undo,
+    redo,
+    locked,
+    handleImport,
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -479,19 +486,19 @@ export function OperatorApp(): React.JSX.Element {
       if (e.code === 'KeyZ' && mod && !e.shiftKey) {
         // Cmd/Ctrl+Z — отмена
         e.preventDefault();
-        keysRef.current.undo();
+        if (!keysRef.current.locked) keysRef.current.undo();
         return;
       }
       if (e.code === 'KeyZ' && mod && e.shiftKey) {
         // Cmd/Ctrl+Shift+Z — повтор
         e.preventDefault();
-        keysRef.current.redo();
+        if (!keysRef.current.locked) keysRef.current.redo();
         return;
       }
       if (e.code === 'KeyY' && mod) {
         // Cmd/Ctrl+Y — повтор (альтернатива)
         e.preventDefault();
-        keysRef.current.redo();
+        if (!keysRef.current.locked) keysRef.current.redo();
         return;
       }
       if (e.code === 'KeyF' && mod) {
@@ -514,14 +521,12 @@ export function OperatorApp(): React.JSX.Element {
         textareaRef.current?.blur();
         return;
       }
-      if (inField) {
-        if (e.code === 'KeyB' && mod) {
-          e.preventDefault();
-          keysRef.current.applyText();
-          return;
-        }
+      if (e.code === 'KeyO' && mod) {
+        e.preventDefault();
+        void keysRef.current.handleImport();
         return;
       }
+      if (inField) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -537,21 +542,14 @@ export function OperatorApp(): React.JSX.Element {
         keysRef.current.patchSettings({ wpm: Math.max(1, state.settings.wpm - 1) });
       } else if (e.code === 'Home') {
         e.preventDefault();
-        keysRef.current.patch({ playing: false, scrollPx: 0 });
+        keysRef.current.stop();
       } else if (e.code === 'End') {
         e.preventDefault();
-        keysRef.current.patch({ playing: false, scrollPx: effectiveMax });
-      } else if (e.code === 'KeyC' && mod) {
-        e.preventDefault();
-        keysRef.current.applyText();
-      } else if (e.code === 'KeyO' && mod) {
-        e.preventDefault();
-        void handleImport();
+        keysRef.current.patch({ playing: false, scrollPx: effectiveMax, countdown: null });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.settings.wpm, effectiveMax]);
 
   return (
@@ -571,17 +569,16 @@ export function OperatorApp(): React.JSX.Element {
             <div className="actions">
               <button
                 className="btn ghost"
+                disabled={busy || !loaded}
                 onClick={() => patch({ locked: !state.locked })}
-                title={
-                  state.locked ? 'Разблокировать редактирование' : 'Заблокировать редактирование'
-                }
+                title={locked ? 'Разблокировать редактирование' : 'Заблокировать редактирование'}
               >
-                {state.locked ? '🔒' : '🔓'}
+                {locked ? '🔒' : '🔓'}
               </button>
               <button
                 className="btn ghost"
                 onClick={handleImport}
-                disabled={importing || state.locked}
+                disabled={importing || locked}
                 title="DOCX, PDF, RTF, TXT, MD (Cmd/Ctrl+O)"
               >
                 {importing ? 'Читаем…' : 'Импорт'}
@@ -589,9 +586,9 @@ export function OperatorApp(): React.JSX.Element {
               <button
                 className="btn primary"
                 onClick={applyText}
-                disabled={!textIsChanged || state.locked}
+                disabled={!textIsChanged || locked}
               >
-                Применить {draft !== state.text ? '●' : ''}
+                Применить {textIsChanged ? '●' : ''}
               </button>
             </div>
             <kbd title="Cmd/Ctrl+Enter">⌘⏎</kbd>
@@ -658,10 +655,18 @@ export function OperatorApp(): React.JSX.Element {
                     onChange={(e) => setReplaceQuery(e.target.value)}
                     autoFocus={replaceVisible}
                   />
-                  <button className="btn ghost" onClick={replaceOne} disabled={!searchQuery}>
+                  <button
+                    className="btn ghost"
+                    onClick={replaceOne}
+                    disabled={locked || !searchQuery}
+                  >
                     Заменить
                   </button>
-                  <button className="btn ghost" onClick={replaceAll} disabled={!searchQuery}>
+                  <button
+                    className="btn ghost"
+                    onClick={replaceAll}
+                    disabled={locked || !searchQuery}
+                  >
                     Все
                   </button>
                 </div>
@@ -674,12 +679,13 @@ export function OperatorApp(): React.JSX.Element {
             placeholder="Вставьте текст сценария или нажмите «Импорт» — поддерживаются DOCX, PDF, RTF, TXT…"
             value={draft}
             onChange={(e) => {
-              if (state.locked) return;
+              if (locked) return;
               const newText = e.target.value;
               setDraft(newText);
               pushHistory(newText);
             }}
-            readOnly={state.locked}
+            readOnly={locked}
+            maxLength={MAX_TEXT_LENGTH}
             spellCheck={false}
           />
           <div className="stats-row">
@@ -695,10 +701,10 @@ export function OperatorApp(): React.JSX.Element {
             <h2>Содержание</h2>
           </div>
           <OutlineNav
-            text={draft}
+            text={liveText}
             onJumpToOffset={(offset) => {
               // Преобразуем charOffset в приблизительный scrollPx
-              const ratio = draft.length > 0 ? offset / draft.length : 0;
+              const ratio = liveText.length > 0 ? offset / liveText.length : 0;
               const targetPx = ratio * effectiveMax;
               seekTo(targetPx);
             }}
@@ -726,14 +732,16 @@ export function OperatorApp(): React.JSX.Element {
                 ? `${state.countdown}…`
                 : state.playing
                   ? '⏸ Пауза'
-                  : '▶ Пуск'}
+                  : textIsChanged
+                    ? '▶ С черновика'
+                    : '▶ Пуск'}
             </button>
             <button className="btn big ghost" onClick={stop} title="Стоп и в начало">
               ⏮ Стоп
             </button>
           </div>
           <div className="transport">
-            <button className="btn ghost" onClick={toStart} disabled={displayPx <= 0} title="Home">
+            <button className="btn ghost" onClick={stop} disabled={displayPx <= 0} title="Home">
               ⏪ В начало
             </button>
             <button className="btn ghost" onClick={toEnd} disabled={effectiveMax <= 0} title="End">
@@ -1033,7 +1041,7 @@ export function OperatorApp(): React.JSX.Element {
           prompterOpen={state.prompterOpen}
           onSeek={seekTo}
           onLocalMaxScroll={setLocalMax}
-          segments={toSegments(draft)}
+          segments={published}
         />
       </main>
       {toast && <div className="toast">{toast}</div>}

@@ -72,10 +72,10 @@ export function sanitizePatch(
     out.countdown = p.countdown;
   }
   if (typeof p.scrollPx === 'number' && Number.isFinite(p.scrollPx)) {
-    out.scrollPx = Math.min(MAX_SCROLL_PX, Math.max(0, Math.round(p.scrollPx)));
+    out.scrollPx = Math.min(MAX_SCROLL_PX, Math.max(0, p.scrollPx));
   }
   if (typeof p.maxScroll === 'number' && Number.isFinite(p.maxScroll)) {
-    out.maxScroll = Math.min(MAX_SCROLL_PX, Math.max(0, Math.round(p.maxScroll)));
+    out.maxScroll = Math.min(MAX_SCROLL_PX, Math.max(0, p.maxScroll));
   }
   if (p.settings !== undefined) {
     out.settings = sanitizeSettings(p.settings, baseSettings);

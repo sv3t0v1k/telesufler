@@ -96,7 +96,7 @@ export function PreviewPane({
 
   // px превью на 1 px суфлера: точное отношение при открытом суфлере,
   // константный масштаб — когда закрыт
-  const synced = prompterOpen && scroll.maxScroll > 0;
+  const synced = prompterOpen && scroll.seekId === state.seekId && scroll.maxScroll > 0;
   const ratio = synced ? maxScrollPreview / scroll.maxScroll : scale;
   ratioRef.current = ratio;
   maxRef.current = maxScrollPreview;
@@ -111,17 +111,9 @@ export function PreviewPane({
   // Гейт по prompterOpen: после закрытия окна отчётов больше нет, и scroll
   // держит устаревшие данные — их нельзя использовать.
   useEffect(() => {
-    if (prompterOpen && scroll.maxScroll > 0) {
-      setPosPx(clamp(scroll.scrollPx * ratio, 0, maxScrollPreview));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prompterOpen, scroll.scrollPx, scroll.maxScroll, maxScrollPreview]);
-
-  useEffect(() => {
-    if (!prompterOpen || scroll.maxScroll <= 0) {
-      setPosPx(clamp(state.scrollPx * scale, 0, maxScrollPreview));
-    }
-  }, [state.scrollPx, prompterOpen, scroll.maxScroll, scale, maxScrollPreview]);
+    const next = synced ? scroll.scrollPx * ratio : state.scrollPx * scale;
+    setPosPx(clamp(next, 0, maxScrollPreview));
+  }, [synced, scroll.scrollPx, state.scrollPx, ratio, scale, maxScrollPreview]);
 
   // Символьный якорь при смене раскладки (закрытый суфлер): та же геометрия,
   // что в окне суфлера — при изменении размера/шрифта/полей пересчитываем
