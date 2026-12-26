@@ -1,6 +1,6 @@
 {
   "name": "telesufler",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Профессиональный телесуфлер: операторское окно + полноэкранное окно суфлера",
   "main": "./out/main/index.js",
   "author": "aleksejkozemakin",
@@ -15,6 +15,7 @@
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "test": "vitest run",
+    "test:integration": "npm run build && node --test tests/playback.test.mjs",
     "lint": "prettier --check \"src/**/*.{ts,tsx}\" && eslint \"src/**/*.{ts,tsx}\"",
     "lint:fix": "prettier --write \"src/**/*.{ts,tsx}\" && eslint --fix \"src/**/*.{ts,tsx}\"",
     "pack:mac": "npm run build && electron-builder --mac",

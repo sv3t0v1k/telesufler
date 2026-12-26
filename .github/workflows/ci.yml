@@ -30,3 +30,7 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Test Electron windows
+        timeout-minutes: 5
+        run: xvfb-run -a npm run test:integration

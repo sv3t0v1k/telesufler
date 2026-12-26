@@ -60,7 +60,9 @@ export default [
       ...reactPlugin.configs.recommended.rules,
       'react-hooks/rules-of-hooks': 'error',
       'react-hooks/exhaustive-deps': 'warn',
-      'no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+      // Babel's JS rule misses type references. Both tsconfig projects enforce
+      // noUnusedLocals and noUnusedParameters in the required typecheck step.
+      'no-unused-vars': 'off',
       'no-undef': 'off',
       'react/react-in-jsx-scope': 'off',
       'react/prop-types': 'off',

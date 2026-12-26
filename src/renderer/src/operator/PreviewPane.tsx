@@ -152,8 +152,7 @@ export function PreviewPane({
         return scrollPosForAnchor(anchor, lines, lineH, readingY, bottomStart, maxScrollPreview);
       });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [geomKey]);
+  }, [geomKey, prompterOpen, lines, lineH, readingY, bottomStart, maxScrollPreview]);
   useEffect(() => {
     snapRef.current = { lines, lineH, readingY, bottomStart };
   });
