@@ -15,8 +15,10 @@ export interface AppSettings {
   countdown: number;
 }
 
+export const MAX_WPM = 400;
+
 export const DEFAULT_SETTINGS: AppSettings = {
-  wpm: 20,
+  wpm: 120,
   fontSize: 46,
   fontFamily: 'Georgia, "Times New Roman", serif',
   lineHeight: 1.6,

@@ -116,27 +116,3 @@ export function breakLines(
     return lines;
   });
 }
-
-export function measureWordPx(
-  segments: FormattedSegment[],
-  fontSize: number,
-  fontFamily: string,
-): number {
-  const flatWords: string[] = [];
-  for (let segIdx = 0; segIdx < segments.length; segIdx++) {
-    const parts = segments[segIdx].text.split(/\r?\n/);
-    for (let p = 0; p < parts.length; p++) {
-      const words = parts[p].split(/\s+/).filter(Boolean);
-      for (const w of words) {
-        flatWords.push(w);
-      }
-    }
-  }
-  if (flatWords.length === 0) return fontSize * 0.55;
-  const total = flatWords.reduce((sum, w) => sum + measureWordWidth(w, fontSize, fontFamily), 0);
-  return total / flatWords.length;
-}
-
-export function fmtClass(_seg: FormattedSegment): string {
-  return '';
-}

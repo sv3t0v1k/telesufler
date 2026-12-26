@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { breakLines, measureWordPx } from './measure';
+import { breakLines } from './measure';
 import type { FormattedSegment } from '@shared/types';
 
 describe('breakLines', () => {
@@ -28,18 +28,5 @@ describe('breakLines', () => {
     expect(texts).toContain('Line one');
     expect(texts).toContain('Line two');
     expect(texts).toContain('Line three');
-  });
-});
-
-describe('measureWordPx', () => {
-  it('returns positive value', () => {
-    const segments: FormattedSegment[] = [{ text: 'Hello world' }];
-    const result = measureWordPx(segments, 20, 'Arial');
-    expect(result).toBeGreaterThan(0);
-  });
-
-  it('falls back for empty input', () => {
-    const result = measureWordPx([], 20, 'Arial');
-    expect(result).toBeCloseTo(20 * 0.55, 0);
   });
 });

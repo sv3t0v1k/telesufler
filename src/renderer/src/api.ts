@@ -1,3 +1,4 @@
+import { DEFAULT_SETTINGS } from '../../shared/types';
 import type { PrompterState, DisplayInfo, ScrollReport, ImportResult } from '@shared/types';
 
 declare global {
@@ -18,22 +19,7 @@ let cachedSingleton: ReturnType<typeof buildFallback> | null = null;
 function buildFallback() {
   const local: PrompterState = {
     text: '',
-    settings: {
-      wpm: 20,
-      fontSize: 46,
-      fontFamily: '"Georgia", "Times New Roman", serif',
-      lineHeight: 1.6,
-      mirror: false,
-      highlightLine: true,
-      showReadingLine: false,
-      readingLinePos: 60,
-      topMargin: 12,
-      bottomMargin: 30,
-      textColor: '#ffffff',
-      backgroundColor: '#000000',
-      alwaysOnTop: false,
-      countdown: 0,
-    },
+    settings: { ...DEFAULT_SETTINGS },
     playing: false,
     scrollPx: 0,
     maxScroll: 0,

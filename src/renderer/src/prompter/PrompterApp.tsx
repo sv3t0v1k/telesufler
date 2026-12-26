@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_SETTINGS,
+  MAX_WPM,
   toSegments,
   type FormattedSegment,
   type PrompterState,
 } from '@shared/types';
 import { getApi } from '../api';
-import { breakLines, measureWordPx, type LineInfo } from '../lib/measure';
+import { scrollSpeed } from '../lib/timing';
+import { breakLines, type LineInfo } from '../lib/measure';
 import {
   activeLineIndex,
   charAnchorAtLines,
@@ -159,11 +161,7 @@ export function PrompterApp(): React.JSX.Element {
   const linesRef = useRef(lines);
   linesRef.current = lines;
 
-  const pxPerSec = useMemo(
-    () => (settings.wpm / 60) * measureWordPx(segments, settings.fontSize, settings.fontFamily),
-    [segments, settings.fontSize, settings.fontFamily, settings.wpm],
-  );
-  pxPerSecRef.current = pxPerSec;
+  const wordCount = useMemo(() => lines.reduce((n, line) => n + line.words.length, 0), [lines]);
 
   const totalH = lines.length * lineH;
   const topGapPx = (viewport.h * settings.topMargin) / 100;
@@ -172,25 +170,20 @@ export function PrompterApp(): React.JSX.Element {
   const readingY = (viewport.h * settings.readingLinePos) / 100;
 
   const maxScroll = computeMaxScroll(totalH, bottomStart, topGapPx, lineH);
+  pxPerSecRef.current = scrollSpeed(maxScroll, wordCount, settings.wpm);
   maxScrollRef.current = maxScroll;
   bottomStartRef.current = bottomStart;
   readingYRef.current = readingY;
   topGapRef.current = topGapPx;
   mirrorRef.current = settings.mirror;
 
-  // Сообщаем оператору позицию при каждом изменении геометрии (текст, шрифт,
-  // размер окна) и при старте — чтобы слайдер и превью знали maxScroll сразу,
-  // а не после первого движения.
+  // Обновляем отчёт даже на паузе, не подменяя текущую позицию последней перемоткой.
+  const reportPending = useRef(true);
   useEffect(() => {
-    api.reportScroll({
-      scrollPx: Math.round(stateRef.current.scrollPx),
-      maxScroll: Math.round(maxScroll),
-      viewportW: Math.round(viewport.w),
-      pxPerSec: pxPerSecRef.current,
-    });
-  }, [maxScroll]);
+    reportPending.current = true;
+    wakeRef.current?.();
+  }, [maxScroll, geometryKey, settings.wpm, settings.mirror]);
 
-  // ------------------------------------------------------------------
   // Движок: rAF, плавное ускорение/торможение, GPU-трансформация.
   // Цикл работает ТОЛЬКО пока есть движение (играет, разгон/торможение или
   // отложенный прыжок) — в покое rAF не крутится.
@@ -220,8 +213,8 @@ export function PrompterApp(): React.JSX.Element {
         speed = 0;
         lastReport = 0; // прыжок мгновенный — форсируем отчёт позиции
         api.reportScroll({
-          scrollPx: Math.round(pos),
-          maxScroll: Math.round(maxScrollRef.current),
+          scrollPx: pos,
+          maxScroll: maxScrollRef.current,
           viewportW: Math.round(viewportRef.current.w),
           pxPerSec: pxPerSecRef.current,
         });
@@ -245,7 +238,7 @@ export function PrompterApp(): React.JSX.Element {
         prev.readingY !== geom.readingY ||
         prev.bottomStart !== geom.bottomStart;
       if (geomChanged) {
-        if (prev && prev.lines.length > 0) {
+        if (pos > 0 && prev && prev.lines.length > 0) {
           const anchor = charAnchorAtLines(
             prev.lines,
             prev.lineH,
@@ -263,8 +256,8 @@ export function PrompterApp(): React.JSX.Element {
           );
           lastReport = 0;
           api.reportScroll({
-            scrollPx: Math.round(pos),
-            maxScroll: Math.round(maxScrollRef.current),
+            scrollPx: pos,
+            maxScroll: maxScrollRef.current,
             viewportW: Math.round(viewportRef.current.w),
             pxPerSec: pxPerSecRef.current,
           });
@@ -275,7 +268,7 @@ export function PrompterApp(): React.JSX.Element {
 
       // Автостоп: доехали до конца текста (maxScroll===0 — текст весь на экране,
       // двигаться некуда — сразу останавливаем, иначе rAF крутился бы вечно)
-      if (s.playing && pos >= maxScrollRef.current) {
+      if (s.playing && (pos >= maxScrollRef.current || target === 0)) {
         api.patchState({ playing: false });
       }
 
@@ -300,11 +293,17 @@ export function PrompterApp(): React.JSX.Element {
 
       // Отчёт позиции в операторское окно — только при реальном движении
       // (в покое сообщения не нужны, меньше трафика и пересоздания объектов)
-      if (now - lastReport > 100 && (s.playing || Math.abs(speed) > 0.05)) {
+      if (
+        reportPending.current ||
+        now - lastReport >= 100 ||
+        speed === 0 ||
+        pos >= maxScrollRef.current
+      ) {
+        reportPending.current = false;
         lastReport = now;
         api.reportScroll({
-          scrollPx: Math.round(pos),
-          maxScroll: Math.round(maxScrollRef.current),
+          scrollPx: pos,
+          maxScroll: maxScrollRef.current,
           viewportW: Math.round(viewportRef.current.w),
           pxPerSec: pxPerSecRef.current,
         });
@@ -378,7 +377,7 @@ export function PrompterApp(): React.JSX.Element {
         }
       } else if (e.code === 'ArrowUp') {
         e.preventDefault();
-        api.patchState({ settings: { ...s.settings, wpm: Math.min(40, s.settings.wpm + 1) } });
+        api.patchState({ settings: { ...s.settings, wpm: Math.min(MAX_WPM, s.settings.wpm + 1) } });
       } else if (e.code === 'ArrowDown') {
         e.preventDefault();
         api.patchState({ settings: { ...s.settings, wpm: Math.max(1, s.settings.wpm - 1) } });

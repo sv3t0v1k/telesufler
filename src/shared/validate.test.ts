@@ -15,12 +15,18 @@ describe('sanitizeSettings', () => {
       },
       DEFAULT_SETTINGS,
     );
-    expect(result.wpm).toBe(40);
+    expect(result.wpm).toBe(400);
     expect(result.fontSize).toBe(18);
     expect(result.lineHeight).toBe(1.1);
     expect(result.readingLinePos).toBe(20);
     expect(result.topMargin).toBe(0);
     expect(result.bottomMargin).toBe(60);
+  });
+
+  it('keeps saved slow speeds and accepts normal reading speeds', () => {
+    for (const wpm of [1, 20, 120, 250]) {
+      expect(sanitizeSettings({ wpm }, DEFAULT_SETTINGS).wpm).toBe(wpm);
+    }
   });
 
   it('passes valid booleans', () => {

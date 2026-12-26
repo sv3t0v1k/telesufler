@@ -1,8 +1,8 @@
 import type { PrompterState } from './types';
-import { DEFAULT_SETTINGS } from './types';
+import { DEFAULT_SETTINGS, MAX_WPM } from './types';
 
 export const SETTINGS_RANGES: Record<string, [number, number]> = {
-  wpm: [1, 40],
+  wpm: [1, MAX_WPM],
   fontSize: [18, 140],
   lineHeight: [1.1, 2.2],
   readingLinePos: [20, 90],

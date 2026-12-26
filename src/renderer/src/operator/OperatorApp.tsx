@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
   DEFAULT_SETTINGS,
+  MAX_WPM,
   toSegments,
   segmentsToRaw,
   type PrompterState,
   type DisplayInfo,
   type ScrollReport,
 } from '@shared/types';
+import { formatRemaining } from '../lib/timing';
 import { getApi } from '../api';
 import { PreviewPane } from './PreviewPane';
 import { parseHeadings } from '../lib/outline';
@@ -393,7 +395,7 @@ export function OperatorApp(): React.JSX.Element {
   const words = draft.trim() ? draft.trim().split(/\s+/).length : 0;
   const estMinutes = state.settings.wpm > 0 ? words / state.settings.wpm : 0;
   const remainingPx = effectiveMax - displayPx;
-  const remainingSeconds = scroll.pxPerSec > 0 ? remainingPx / scroll.pxPerSec : 0;
+  const remainingSeconds = synced && scroll.pxPerSec > 0 ? remainingPx / scroll.pxPerSec : 0;
 
   const applyText = useCallback((): void => {
     const current =
@@ -529,7 +531,7 @@ export function OperatorApp(): React.JSX.Element {
         keysRef.current.stop();
       } else if (e.code === 'ArrowUp') {
         e.preventDefault();
-        keysRef.current.patchSettings({ wpm: Math.min(40, state.settings.wpm + 1) });
+        keysRef.current.patchSettings({ wpm: Math.min(MAX_WPM, state.settings.wpm + 1) });
       } else if (e.code === 'ArrowDown') {
         e.preventDefault();
         keysRef.current.patchSettings({ wpm: Math.max(1, state.settings.wpm - 1) });
@@ -747,9 +749,7 @@ export function OperatorApp(): React.JSX.Element {
               {Math.round(progress * 100)}% · {displayPx.toFixed(0)}px
             </span>
             <span className="progress-time">
-              {remainingSeconds > 0
-                ? `≈ ${Math.ceil(remainingSeconds / 60)}:${String(Math.ceil(remainingSeconds) % 60).padStart(2, '0')} осталось`
-                : '—'}
+              {remainingSeconds > 0 ? `≈ ${formatRemaining(remainingSeconds)} осталось` : '—'}
             </span>
             <input
               className="seek"
@@ -775,7 +775,7 @@ export function OperatorApp(): React.JSX.Element {
           <input
             type="range"
             min={1}
-            max={40}
+            max={MAX_WPM}
             step={1}
             value={state.settings.wpm}
             onChange={(e) => patchSettings({ wpm: Number(e.target.value) })}
