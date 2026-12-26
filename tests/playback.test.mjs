@@ -10,7 +10,7 @@ const script = 'Один два три четыре пять. '.repeat(3).trim()
 const getState = (page) => page.evaluate(() => window.prompterApi.getState());
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function setup(t, text = script, settings = {}) {
+async function setup(t, text = script, settings = {}, damaged = false) {
   const profile = await mkdtemp(join(tmpdir(), 'telesufler-test-'));
   let app;
   t.after(async () => {
@@ -25,6 +25,11 @@ async function setup(t, text = script, settings = {}) {
       prompterMode: 'window',
     }),
   );
+  if (damaged) {
+    const file = join(profile, 'prompter-state.json');
+    await writeFile(file + '.bak', await readFile(file));
+    await writeFile(file, '{');
+  }
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.ELECTRON_RENDERER_URL;
@@ -51,7 +56,7 @@ async function setup(t, text = script, settings = {}) {
     );
     return screen;
   };
-  return { operator, screen: await open(), open, profile };
+  return { operator, screen: await open(), open, profile, app };
 }
 
 test('15 words at 20 wpm take 45 seconds, including after changing font size', async (t) => {
@@ -201,6 +206,7 @@ test('a late position report cannot undo Stop', async (t) => {
         scrollPx: 250,
         maxScroll: 500,
         viewportW: 1280,
+        viewportH: 720,
         pxPerSec: 10,
       }),
     old.seekId,
@@ -311,4 +317,253 @@ test('learned keyboard and MIDI controls operate the same transport', async (t) 
   assert.equal((await getState(operator)).playing, true);
   await note();
   await screen.locator('.playback-indicator.active').waitFor({ state: 'hidden' });
+});
+test('playlists retain scripts, order and navigation after reload without leaking notes', async (t) => {
+  const { operator, screen } = await setup(t);
+  const tab = async (name) => operator.getByRole('button', { name, exact: true }).click();
+  await tab('Плейлисты');
+  await operator.getByPlaceholder('Новый плейлист').fill('Эфир');
+  await tab('Создать');
+  await operator.getByPlaceholder('Название сценария').fill('Новости');
+  await tab('Добавить черновик');
+  await tab('Сценарий');
+  await operator.locator('textarea.script-input').fill('Вторая часть выпуска.');
+  await tab('Плейлисты');
+  await operator.getByPlaceholder('Название сценария').fill('Погода');
+  await tab('Добавить черновик');
+  await tab('Выше · Погода');
+  await tab('Открыть · Погода');
+  await screen.getByText('Вторая', { exact: true }).waitFor();
+  await tab('Следующий');
+  await screen.locator('.line').filter({ hasText: 'Один' }).first().waitFor();
+  await tab('Сценарий');
+  await operator.getByPlaceholder('Пометка оператора').fill('Пауза для гостя');
+  await operator.getByLabel('Цвет маркера').selectOption({ label: 'Красный' });
+  await tab('Поставить маркер');
+  await operator.locator('.cue-pin').waitFor();
+  assert.doesNotMatch(await screen.locator('body').innerText(), /Пауза для гостя/);
+  await operator.reload();
+  await operator.locator('.cue-pin').waitFor();
+  await tab('Плейлисты');
+  assert.deepEqual(await operator.locator('.script-name').allTextContents(), ['Погода', 'Новости']);
+  await tab('Предыдущий');
+  await screen.getByText('Вторая', { exact: true }).waitFor();
+  await operator.locator('.cue-pin').waitFor({ state: 'detached' });
+});
+
+test('presenter profile restores font and tempo after reload', async (t) => {
+  const { operator } = await setup(t);
+  const tab = async (name) => operator.getByRole('button', { name, exact: true }).click();
+  await tab('Настройки');
+  await operator.getByPlaceholder('Имя ведущего').fill('Анна');
+  await tab('Сохранить профиль');
+  await operator.getByRole('button', { name: 'Выбрать · Анна' }).waitFor();
+  await operator.evaluate(async () => {
+    const api = window.prompterApi;
+    const { settings } = await api.getState();
+    api.patchState({ settings: { ...settings, fontSize: 94, wpm: 146 } });
+  });
+  await operator.reload();
+  await tab('Настройки');
+  assert.equal((await getState(operator)).settings.wpm, 146);
+  await tab('Выбрать · Анна');
+  const { settings } = await getState(operator);
+  assert.equal(settings.wpm, 20);
+  assert.equal(settings.fontSize, 46);
+});
+
+test('reloading the operator restores the timer and position on pause', async (t) => {
+  const { operator } = await setup(t);
+  await operator.reload();
+  await operator.waitForFunction(() =>
+    document.querySelector('.progress-time')?.textContent.includes('0:45'),
+  );
+});
+
+test('a corrupt state file does not overwrite the valid backup on recovery', async (t) => {
+  const { profile, operator } = await setup(t, script, {}, true);
+  assert.equal((await getState(operator)).text, script);
+  await delay(550);
+  const bak = JSON.parse(await readFile(join(profile, 'prompter-state.json.bak'), 'utf8'));
+  assert.equal(bak.text, script);
+});
+
+test('simulated removal of the output pauses and closes the screen', async (t) => {
+  const { app, operator } = await setup(t);
+  await operator.locator('.play').click();
+  await app.evaluate(({ screen }) => {
+    const displays = screen.getAllDisplays;
+    try {
+      screen.getAllDisplays = () => [];
+      screen.emit('display-removed', {}, screen.getPrimaryDisplay());
+    } finally {
+      screen.getAllDisplays = displays;
+    }
+  });
+  await operator.getByText('Открыть в окне', { exact: true }).waitFor();
+  assert.equal((await getState(operator)).playing, false);
+});
+
+test('renderer failure pauses and allows a clean reopen', async (t) => {
+  const { operator, app, open } = await setup(t);
+  await operator.locator('.play').click();
+  await app.evaluate(({ BrowserWindow }) => {
+    const output = BrowserWindow.getAllWindows().find((w) =>
+      w.webContents.getURL().endsWith('/prompter.html'),
+    );
+    output.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+  });
+  await operator.getByText('Открыть в окне', { exact: true }).waitFor();
+  assert.equal((await getState(operator)).playing, false);
+  await open();
+});
+
+test('window resizing keeps the preview aligned and the active line in view', async (t) => {
+  const { app, operator, screen } = await setup(
+    t,
+    'Текст для проверки масштаба окна. '.repeat(200),
+  );
+  await operator.evaluate(() => window.prompterApi.patchState({ scrollPx: 900 }));
+  for (const [w, h] of [
+    [640, 480],
+    [960, 540],
+    [800, 620],
+  ]) {
+    await app.evaluate(
+      ({ BrowserWindow }, [width, height]) => {
+        const output = BrowserWindow.getAllWindows().find((w) =>
+          w.webContents.getURL().endsWith('/prompter.html'),
+        );
+        output.setContentSize(width, height);
+      },
+      [w, h],
+    );
+    await screen.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, [w, h]);
+    await operator.waitForFunction((ratio) => {
+      const box = document.querySelector('.preview-screen')?.getBoundingClientRect();
+      return box && Math.abs(box.width / box.height - ratio) < 0.02;
+    }, w / h);
+    const active = await screen.locator('.line.active').innerText();
+    await operator.waitForFunction(
+      (v) => document.querySelector('.preview-line.active')?.textContent.trim() === v,
+      active.trim(),
+    );
+  }
+});
+
+test('200k character script scrolls continuously with a bounded visible range', async (t) => {
+  const seconds = Number(process.env.TELESUFLER_SOAK_SECONDS || 5);
+  assert.ok(Number.isInteger(seconds) && seconds > 0 && seconds <= 14400);
+  const text = 'Раз два три четыре. '.repeat(10000);
+  assert.equal(text.length, 200000);
+  const { operator, screen } = await setup(t, text, { wpm: 120 });
+  await operator.locator('.play').click();
+  let last = 0;
+  for (let n = 0; n < seconds; n++) {
+    await delay(1000);
+    const state = await getState(operator);
+    assert.ok(state.playing && state.scrollPx > last, 'scroll stalled at ' + n + 's');
+    assert.ok((await screen.locator('.line').count()) < 100);
+    last = state.scrollPx;
+  }
+  await operator.getByTitle('Стоп и в начало').click();
+  await operator.waitForFunction(() => document.querySelector('.seek').value === '0');
+});
+
+test('operator controls fit the minimum window with the preview visible', async (t) => {
+  const { app, operator } = await setup(t);
+  const capture = async (name) => {
+    if (process.env.TELESUFLER_SCREENSHOTS) {
+      await operator.screenshot({
+        scale: 'css',
+        path: join(process.env.TELESUFLER_SCREENSHOTS, name + '.png'),
+      });
+    }
+  };
+  await capture('operator');
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()
+      .find((w) => w.webContents.getURL().endsWith('/operator.html'))
+      .setSize(940, 600);
+  });
+  await operator.waitForFunction(() => innerWidth <= 940);
+  await delay(200);
+  for (const name of ['Сценарий', 'Настройки', 'Пульт', 'Плейлисты']) {
+    await operator.getByRole('button', { name, exact: true }).click();
+    await capture(name);
+    const layout = await operator.evaluate(() => {
+      const view = document.querySelector('.preview-screen').getBoundingClientRect();
+      const deck = document.querySelector('.deck').getBoundingClientRect();
+      const stack = document.querySelector('.stack:not([hidden])');
+      return {
+        visible: view.height > 150 && view.bottom <= deck.top + 1 && deck.bottom <= innerHeight,
+        overflow: Math.max(
+          stack.scrollWidth - stack.clientWidth,
+          document.querySelector('.deck').scrollWidth - document.querySelector('.deck').clientWidth,
+        ),
+      };
+    });
+    assert.ok(layout.visible, name);
+    assert.ok(layout.overflow <= 1, name + ' overflow ' + layout.overflow);
+  }
+});
+
+test('jumping to a colored marker restores the reading fragment after reflow', async (t) => {
+  const text = Array.from({ length: 1200 }, (_, i) => 'Фраза' + String(i).padStart(4, '0')).join(
+    ' ',
+  );
+  const { operator, screen } = await setup(t, text);
+  await operator.evaluate(() => window.prompterApi.patchState({ scrollPx: 1900 }));
+  await operator.waitForFunction(() => document.querySelector('.seek').value === '1900');
+  await screen.waitForFunction(
+    () => Number(document.querySelector('.line.active')?.id.slice(5)) > 10,
+  );
+  const original = await screen.locator('.line.active').innerText();
+  await operator.getByPlaceholder('Пометка оператора').fill('Отбивка');
+  await operator.getByLabel('Цвет маркера').selectOption({ label: 'Красный' });
+  await operator.getByText('Поставить маркер', { exact: true }).click();
+  const pin = operator.getByRole('button', { name: 'Перейти · Отбивка' });
+  assert.equal(await pin.evaluate((el) => el.style.backgroundColor), 'rgb(255, 121, 121)');
+  await operator.getByTitle('Стоп и в начало').click();
+  await operator.waitForFunction(() => document.querySelector('.seek').value === '0');
+  await operator.evaluate(async () => {
+    const api = window.prompterApi;
+    const { settings } = await api.getState();
+    api.patchState({ settings: { ...settings, fontSize: 63 } });
+  });
+  await screen.waitForFunction(() => document.querySelector('.line').style.fontSize === '63px');
+  await pin.click();
+  await operator.waitForFunction(() => Number(document.querySelector('.seek').value) > 1900);
+  await screen.waitForFunction(
+    (words) =>
+      document
+        .querySelector('.line.active')
+        ?.innerText.trim()
+        .split(/\s+/)
+        .some((w) => words.includes(w)),
+    original.trim().split(/\s+/),
+  );
+});
+
+test('matching introductions do not share playback position across scripts', async (t) => {
+  const prefix = script.repeat(3);
+  const { operator } = await setup(t, prefix + 'A');
+  await operator.evaluate(() => window.prompterApi.patchState({ scrollPx: 230 }));
+  await operator.waitForFunction(() => document.querySelector('.seek').value === '230');
+  await operator.locator('.script-input').fill(prefix + 'B');
+  await operator.getByRole('button', { name: /Применить/ }).click();
+  assert.equal((await getState(operator)).scrollPx, 0);
+});
+
+test('a running session checkpoints progress for restart recovery', async (t) => {
+  const { operator, profile } = await setup(t);
+  await operator.locator('.play').click();
+  await delay(6300);
+  const disk = JSON.parse(await readFile(join(profile, 'prompter-state.json'), 'utf8'));
+  assert.ok(disk.scrollPx > 20);
+});
+
+test('draft and output show the same duration in minutes and seconds', async (t) => {
+  const { operator } = await setup(t);
+  assert.match(await operator.locator('.stats-row').innerText(), /0:45/);
 });

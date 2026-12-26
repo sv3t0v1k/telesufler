@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, screen, dialog, utilityProcess } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
   DEFAULT_SETTINGS,
@@ -64,8 +65,11 @@ function parseStateFile(filePath: string): unknown {
 // Сохранённый файл может быть подправлен/повреждён — прогоняем его через ту же
 // валидацию, что и IPC-патчи (белый список, диапазоны, hex), чтобы отравленное
 // состояние (огромные fontSize/wpm/scrollPx) не попадало на старте в state.
+let validPrimary = false;
 function loadState(): PrompterState {
-  const raw = parseStateFile(STORE_PATH) ?? parseStateFile(STORE_BAK); // при повреждении основного файла — из резервной копии
+  const primary = parseStateFile(STORE_PATH);
+  validPrimary = primary !== null;
+  const raw = primary ?? parseStateFile(STORE_BAK); // при повреждении основного файла — из резервной копии
   if (!raw) return { ...FALLBACK_STATE };
   const p = sanitizePatch(raw, DEFAULT_SETTINGS);
   return { ...FALLBACK_STATE, ...p, settings: { ...DEFAULT_SETTINGS, ...(p.settings ?? {}) } };
@@ -77,12 +81,14 @@ function writeStateAtomically(filePath: string, data: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(STORE_TMP, data, 'utf8');
   fs.renameSync(STORE_TMP, filePath);
+  validPrimary = true;
 }
 
 // Persist с дебаунсом: настройки меняются часто (слайдеры), писать на каждый
 // тик дорого. Пишем не чаще раза в 300 мс + при выходе из приложения.
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let dirty = false;
+let lastSavedAt = Date.now();
 
 function persist(): void {
   dirty = true;
@@ -93,10 +99,11 @@ function persist(): void {
     dirty = false;
     try {
       const data = JSON.stringify(state, null, 2);
-      if (fs.existsSync(STORE_PATH)) {
+      if (validPrimary && fs.existsSync(STORE_PATH)) {
         fs.copyFileSync(STORE_PATH, STORE_BAK);
       }
       writeStateAtomically(STORE_PATH, data);
+      lastSavedAt = Date.now();
     } catch (err) {
       console.error('Не удалось сохранить состояние:', err);
     }
@@ -128,6 +135,7 @@ let operatorWindow: BrowserWindow | null = null;
 let prompterWindow: BrowserWindow | null = null;
 let prompterWindowMode: 'fullscreen' | 'window' | null = null;
 let selectedDisplayId: number | null = null;
+let lastReport: ScrollReport | null = null;
 
 function broadcast(): void {
   const snapshot = { ...state };
@@ -154,8 +162,13 @@ function updateState(patch: Partial<PrompterState>): void {
 
     // Сохраняем позицию текущего скрипта перед переключением
     const prevKey = textKey(state.text);
-    const positions = { ...state.scriptPositions };
+    const positions: Record<string, number> = Object.fromEntries(
+      Object.entries(state.scriptPositions)
+        .filter(([id]) => /^[a-f0-9]{64}$/.test(id))
+        .slice(-255),
+    );
     if (prevKey) {
+      delete positions[prevKey];
       positions[prevKey] = state.scrollPx;
     }
 
@@ -184,11 +197,11 @@ function updateState(patch: Partial<PrompterState>): void {
   broadcast();
 }
 
-// Простой ключ для идентификации скрипта (первые 100 символов + длина)
+// Два выпуска одинаковой длины могут иметь одну и ту же заставку.
 function textKey(text: string | FormattedSegment[]): string | null {
   const raw = typeof text === 'string' ? text : text.map((s) => s.text).join('');
   if (!raw) return null;
-  return `${raw.length}:${raw.slice(0, 100)}`;
+  return createHash('sha256').update(raw).digest('hex');
 }
 
 // ---------------------------------------------------------------------------
@@ -279,8 +292,8 @@ function createPrompterWindow(displayId: number | null, mode: 'fullscreen' | 'wi
     const w = savedBounds?.width && savedBounds.width >= 200 ? savedBounds.width : 1280;
     const h = savedBounds?.height && savedBounds.height >= 150 ? savedBounds.height : 720;
     // Центрируем на выбранном дисплее, если нет сохранённой позиции; если есть —
-    // восстанавливаем, но только если она попадает хотя бы частично на любой экран.
-    const allBounds = displays.map((d) => d.workArea);
+    // восстанавливаем, но только если она попадает хотя бы частично на выбранный экран.
+    const allBounds = [display.workArea];
     const onScreen =
       savedBounds &&
       allBounds.some((area) => {
@@ -374,6 +387,11 @@ function createPrompterWindow(displayId: number | null, mode: 'fullscreen' | 'wi
   // Отправляем актуальные content bounds в рендерер после загрузки
   // и при любом изменении размера/полноэкранного состояния.
   const syncViewport = (): void => sendPrompterViewport(win);
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (prompterWindow !== win || win.isDestroyed()) return;
+    logLine('ERROR', 'Сбой окна суфлера ' + details.reason);
+    win.destroy();
+  });
   win.webContents.on('did-finish-load', syncViewport);
   win.on('resize', syncViewport);
   win.on('enter-full-screen', syncViewport);
@@ -382,6 +400,7 @@ function createPrompterWindow(displayId: number | null, mode: 'fullscreen' | 'wi
   win.on('closed', () => {
     if (prompterWindow === win) {
       prompterWindow = null;
+      lastReport = null;
       prompterWindowMode = null;
       const patch: Partial<PrompterState> = {
         prompterOpen: false,
@@ -472,7 +491,12 @@ const IMPORTABLE_EXTENSIONS = new Set([
 ]);
 
 function registerIpc(): void {
-  ipcMain.handle('state:get', () => state);
+  ipcMain.handle('state:get', (event) => {
+    if (event.sender === operatorWindow?.webContents && lastReport?.seekId === state.seekId) {
+      event.sender.send('scroll-report', lastReport);
+    }
+    return state;
+  });
   ipcMain.handle('displays:list', () => listDisplays());
   ipcMain.handle('window:kind', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -534,6 +558,13 @@ function registerIpc(): void {
     if (clean.text !== undefined && (state.playing || state.countdown !== null || state.locked))
       return;
     updateState(clean);
+    if (
+      clean.settings &&
+      prompterWindowMode === 'window' &&
+      prompterWindow?.isAlwaysOnTop() !== state.settings.alwaysOnTop
+    ) {
+      prompterWindow?.setAlwaysOnTop(state.settings.alwaysOnTop);
+    }
   });
 
   ipcMain.on(
@@ -576,7 +607,9 @@ function registerIpc(): void {
     // Храним позицию для паузы, смены текста и повторного открытия без эха в движок.
     state = { ...state, scrollPx, maxScroll };
     dirty = true;
-    operatorWindow?.webContents.send('scroll-report', { ...report, scrollPx, maxScroll });
+    if (state.playing && Date.now() - lastSavedAt >= 5000) persist();
+    lastReport = { ...report, scrollPx, maxScroll };
+    operatorWindow?.webContents.send('scroll-report', lastReport);
   });
 
   ipcMain.handle('updates:check', () => {

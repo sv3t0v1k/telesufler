@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { breakLines } from './measure';
 import type { FormattedSegment } from '@shared/types';
 
@@ -29,4 +29,16 @@ describe('breakLines', () => {
     expect(texts).toContain('Line two');
     expect(texts).toContain('Line three');
   });
+});
+
+it('measures repeated words only once per layout on a long script', () => {
+  const context = document.createElement('canvas').getContext('2d')!;
+  const spy = vi.spyOn(Object.getPrototypeOf(context), 'measureText');
+  try {
+    const lines = breakLines([{ text: 'слово '.repeat(4000) }], 22, 'Arial', 1000);
+    expect(lines.flatMap((l) => l.words)).toHaveLength(4000);
+    expect(spy.mock.calls.length).toBeLessThan(5);
+  } finally {
+    spy.mockRestore();
+  }
 });

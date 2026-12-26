@@ -1,3 +1,6 @@
+import { useLibrary, Notes, PlaylistPanel, Profiles, type Pin } from './Library';
+import { charAnchorAtLines, scrollPosForAnchor, textWidthForWindow } from '../lib/geometry';
+import { breakLines } from '../lib/measure';
 import { useControls } from '../lib/useControls';
 import { controlPatch } from '../lib/controls';
 import { ControllerPanel } from './ControllerPanel';
@@ -116,6 +119,7 @@ export function OperatorApp(): React.JSX.Element {
     locked: false,
     scriptPositions: {},
   });
+  const library = useLibrary();
   const [tab, setTab] = useState('Сценарий');
   const [draft, setDraft] = useState('');
   const [loaded, setLoaded] = useState(false);
@@ -372,7 +376,7 @@ export function OperatorApp(): React.JSX.Element {
   // state.scrollPx (закрыт — отчётов нет, двигаем сами)
   const displayPx = synced ? scroll.scrollPx : state.scrollPx;
   const progress = effectiveMax > 0 ? Math.min(1, Math.max(0, displayPx / effectiveMax)) : 0;
-  const words = draft.trim() ? draft.trim().split(/\s+/).length : 0;
+  const words = useMemo(() => (draft.trim() ? draft.trim().split(/\s+/).length : 0), [draft]);
   const estMinutes = state.settings.wpm > 0 ? words / state.settings.wpm : 0;
   const remainingPx = state.reverse ? displayPx : effectiveMax - displayPx;
   const remainingSeconds = synced && scroll.pxPerSec > 0 ? remainingPx / scroll.pxPerSec : 0;
@@ -463,6 +467,50 @@ export function OperatorApp(): React.JSX.Element {
     patch(controlPatch(action, state, displayPx, effectiveMax, scroll.pxPerSec, amount));
   });
 
+  const cues = useMemo(
+    () => library.data.notes.find((n) => n.text === liveText)?.cues ?? [],
+    [library.data.notes, liveText],
+  );
+  const cueLayout = useMemo(() => {
+    if (!scroll.viewportW || !scroll.viewportH || !synced) return null;
+    const { fontSize, fontFamily, lineHeight, readingLinePos, bottomMargin } = state.settings;
+    const lines = breakLines(published, fontSize, fontFamily, textWidthForWindow(scroll.viewportW));
+    return [
+      lines,
+      fontSize * lineHeight,
+      (scroll.viewportH * readingLinePos) / 100,
+      scroll.viewportH * (1 - bottomMargin / 100),
+    ] as const;
+  }, [published, scroll.viewportW, scroll.viewportH, state.settings, synced]);
+  const pins = useMemo<Pin[]>(
+    () =>
+      cues
+        .map((c) => ({
+          ...c,
+          px:
+            cueLayout && c.anchor !== undefined
+              ? scrollPosForAnchor(c.anchor, ...cueLayout, effectiveMax)
+              : c.fraction * effectiveMax,
+        }))
+        .sort((a, b) => a.px - b.px),
+    [cues, cueLayout, effectiveMax],
+  );
+  const location = () => ({
+    fraction: progress,
+    anchor:
+      cueLayout && progress > 0 && progress < 1
+        ? charAnchorAtLines(...cueLayout, displayPx)
+        : undefined,
+  });
+  const openScript = (text: string) => {
+    if (locked) return;
+    if (historyTimerRef.current) clearTimeout(historyTimerRef.current);
+    setDraft(text);
+    setHistory([text]);
+    setHistoryIndex(0);
+    setSessionStats(null);
+    patch({ text, reverse: false, playing: false, countdown: null });
+  };
   const commands = { applyText, stop, undo, redo, locked, handleImport };
   const keysRef = useRef(commands);
   keysRef.current = commands;
@@ -539,7 +587,7 @@ export function OperatorApp(): React.JSX.Element {
         </div>
 
         <nav className="studio-tabs">
-          {['Сценарий', 'Настройки', 'Пульт'].map((name) => (
+          {['Сценарий', 'Плейлисты', 'Настройки', 'Пульт'].map((name) => (
             <button
               key={name}
               aria-pressed={tab === name}
@@ -552,6 +600,16 @@ export function OperatorApp(): React.JSX.Element {
             </button>
           ))}
         </nav>
+        {library.error && <p role="alert">{library.error}</p>}
+        {tab === 'Плейлисты' && (
+          <PlaylistPanel
+            library={library}
+            liveText={liveText}
+            draft={draft}
+            locked={locked || importing}
+            open={openScript}
+          />
+        )}
         <div className="stack" hidden={tab !== 'Сценарий'}>
           <div className="section editor-section">
             <div className="section-head">
@@ -681,11 +739,12 @@ export function OperatorApp(): React.JSX.Element {
             <div className="stats-row">
               <span>{words} слов</span>
               <span>
-                ≈ {estMinutes.toFixed(1)} мин при {state.settings.wpm} слов/мин
+                ≈ {formatRemaining(estMinutes * 60)} при {state.settings.wpm} слов/мин
               </span>
             </div>
           </div>
 
+          <Notes library={library} text={liveText} pins={pins} location={location} seek={seekTo} />
           <div className="section">
             <div className="section-head">
               <h2>Содержание</h2>
@@ -702,6 +761,16 @@ export function OperatorApp(): React.JSX.Element {
           </div>
         </div>
         <div className="stack" hidden={tab !== 'Настройки'}>
+          <Profiles
+            library={library}
+            settings={state.settings}
+            busy={busy}
+            apply={(settings) => {
+              setActivePreset(null);
+              patch({ settings });
+              showToast('Профиль применён');
+            }}
+          />
           <div className="section">
             <div className="section-head">
               <h2>Текст</h2>
@@ -966,9 +1035,23 @@ export function OperatorApp(): React.JSX.Element {
         />
         <div className="deck">
           <div className="progress">
-            <div className="progress-track">
-              <div className="progress-fill" style={{ width: `${progress * 100}%` }} />
-            </div>
+            {pins.length > 0 && (
+              <div className="cue-track">
+                {pins.map((pin) => (
+                  <button
+                    key={pin.id}
+                    className="cue-pin"
+                    title={pin.name}
+                    aria-label={'Перейти · ' + pin.name}
+                    style={{
+                      left: (100 * pin.px) / Math.max(1, effectiveMax) + '%',
+                      background: pin.color,
+                    }}
+                    onClick={() => seekTo(pin.px)}
+                  />
+                ))}
+              </div>
+            )}
             <span className="progress-label">
               {Math.round(progress * 100)}% · {displayPx.toFixed(0)}px
             </span>

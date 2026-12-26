@@ -61,6 +61,8 @@ export function breakLines(
     if (segments.length === 0) return [{ text: '', words: [] }];
 
     const lines: LineInfo[] = [];
+    const widths = new Map<string, number>();
+    let used = 0;
     let lineWords: Array<{ word: string; segIndex: number }> = [];
 
     for (let segIdx = 0; segIdx < segments.length; segIdx++) {
@@ -71,24 +73,21 @@ export function breakLines(
         const words = parts[p].split(/\s+/).filter(Boolean);
 
         for (const word of words) {
-          const candidateWords =
-            lineWords.length > 0
-              ? [...lineWords, { word, segIndex: segIdx }]
-              : [{ word, segIndex: segIdx }];
-
-          const candidateWidth = candidateWords.reduce((sum, w) => {
-            return sum + measureWordWidth(w.word, fontSize, fontFamily);
-          }, 0);
-
-          if (lineWords.length > 0 && candidateWidth > width - Math.max(1, fontSize * 0.02)) {
+          let wordWidth = widths.get(word);
+          if (wordWidth === undefined) {
+            wordWidth = measureWordWidth(word, fontSize, fontFamily);
+            widths.set(word, wordWidth);
+          }
+          if (lineWords.length > 0 && used + wordWidth > width - Math.max(1, fontSize * 0.02)) {
             lines.push({
               text: lineWords.map((w) => w.word).join(' '),
               words: lineWords.map((w) => ({ word: w.word, segIndex: w.segIndex })),
             });
-            lineWords = [{ word, segIndex: segIdx }];
-          } else {
-            lineWords.push({ word, segIndex: segIdx });
+            lineWords = [];
+            used = 0;
           }
+          lineWords.push({ word, segIndex: segIdx });
+          used += wordWidth;
         }
 
         if (p < parts.length - 1) {
@@ -98,6 +97,7 @@ export function breakLines(
               words: lineWords.map((w) => ({ word: w.word, segIndex: w.segIndex })),
             });
             lineWords = [];
+            used = 0;
           }
           if (parts[p + 1].length === 0) {
             lines.push({ text: '', words: [] });
